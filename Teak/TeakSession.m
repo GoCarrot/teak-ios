@@ -145,7 +145,7 @@ extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 
 // Begins a background task and returns the block that ends it. The block ends the task at most
 // once however often it's called, and iOS expiring the task calls it too.
-static dispatch_block_t TeakBeginBackgroundTask(NSString* name) {
+dispatch_block_t TeakBeginBackgroundTask(NSString* name) {
   NSObject* lock = [[NSObject alloc] init];
   __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
   __block BOOL ended = NO;
@@ -1062,14 +1062,8 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       self.heartbeat = nil;
       self.heartbeatQueue = nil;
 
-      // Send user profile out now, holding the app awake until that send is done: the app can
-      // suspend while the flush waits on operationQueue or is in flight. Whether an update is
-      // pending can only be read on operationQueue, so the task is begun for any profile and ends
-      // there when there's nothing to send.
-      TeakUserProfile* userProfile = self.userProfile;
-      if (userProfile != nil) {
-        [userProfile sendWithCompletionHandler:TeakBeginBackgroundTask(@"io.teak.sdk.profileFlush")];
-      }
+      // Send user profile out now, holding the app awake until that send is done
+      [self.userProfile sendHoldingBackgroundTask];
 
       // Reset duraation report and set it
       if(self.serverSessionId != nil) {

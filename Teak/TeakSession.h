@@ -17,6 +17,9 @@ extern NSString* _Nonnull const TeakAvailable;
 
 typedef void (^UserIdReadyBlock)(TeakSession* _Nonnull);
 
+// Begins a background task and returns the block that ends it, safe to call more than once.
+extern dispatch_block_t _Nonnull TeakBeginBackgroundTask(NSString* _Nonnull name);
+
 @interface TeakSession : NSObject <TeakEventHandler>
 @property (strong, nonatomic, readonly) TeakAppConfiguration* _Nonnull appConfiguration;
 @property (strong, nonatomic, readonly) TeakDeviceConfiguration* _Nonnull deviceConfiguration;
