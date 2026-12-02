@@ -53,9 +53,9 @@ extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 @interface TeakSession ()
 // currentState/previousState are atomic: these state-machine fields are read in the
 // currentSessionMutex lock domain (the class methods) but written under @synchronized(self)
-// in -setState:. previousState is additionally written lock-free in the -sendUserIdentifier
-// request callback, so that read is otherwise wholly unsynchronized. atomic accessors
-// prevent a torn read across those boundaries.
+// in -setState:. previousState is additionally written in the -sendUserIdentifier request
+// callback, outside the self-lock. atomic accessors prevent a torn read across those
+// boundaries.
 @property (strong, atomic, readwrite) TeakState* currentState;
 @property (strong, atomic) TeakState* previousState;
 @property (strong, nonatomic) NSDate* startDate;
@@ -495,7 +495,12 @@ DefineTeakState(Expired, (@[]));
                                                     // Assign new state
                                                     // Prevent warning for 'do_not_track_event'
                                                     if (blockSelf.currentState == [TeakSession Expiring]) {
-                                                      blockSelf.previousState = [TeakSession UserIdentified];
+                                                      // No transition, so nothing drains the waiting property writes. Run
+                                                      // them here, or they're lost if the app is closed before it returns.
+                                                      @synchronized(currentSessionMutex) {
+                                                        blockSelf.previousState = [TeakSession UserIdentified];
+                                                        [TeakSession runInlineBlocks:blockSelf];
+                                                      }
                                                     } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
                                                       [blockSelf setState:[TeakSession UserIdentified]];
                                                     }
