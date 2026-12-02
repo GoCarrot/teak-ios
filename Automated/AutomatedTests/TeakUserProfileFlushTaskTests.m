@@ -29,6 +29,7 @@ static const int GlobalQueueBlockers = 128;
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile;
 - (void)sendHeartbeat;
 + (NSMutableArray*)whenUserIdIsReadyRunBlocks;
++ (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks;
 + (void)whenUserIdIsOrWasReadyRunInline:(UserIdReadyBlock)block;
 @end
 
@@ -133,6 +134,9 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   flushTaskTest_transmits = [NSMutableArray array];
   flushTaskTest_transmitReachesNetwork = YES;
   flushTaskTest_openTasks = [NSMutableSet set];
+  // Blocks other tests left waiting would run against this test's session.
+  [[TeakSession whenUserIdIsReadyRunBlocks] removeAllObjects];
+  [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] removeAllObjects];
   [TeakUserProfileFlushTaskTests swapMethods];
 }
 
