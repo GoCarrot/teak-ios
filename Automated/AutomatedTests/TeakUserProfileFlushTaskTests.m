@@ -23,6 +23,7 @@ static const int GlobalQueueBlockers = 128;
 @end
 
 @interface TeakSession (ProfileFlushTaskTesting)
+@property (strong, atomic) TeakState* previousState;
 @property (strong, nonatomic, readwrite) TeakRemoteConfiguration* remoteConfiguration;
 + (TeakSession*)currentSession;
 - (BOOL)setState:(nonnull TeakState*)newState;
@@ -490,27 +491,36 @@ static const int GlobalQueueBlockers = 128;
   XCTAssertEqualObjects(ran, (@[ @"first", @"second" ]));
 }
 
-// An identify reply that arrives while Expiring causes no transition, so it has to run the held
-// write itself, or the write waits for the next foreground.
-- (void)testWriteHeldForIdentifyIsSentWhenTheReplyArrivesWhileExpiring {
-  TeakSession* session = [TeakSession currentSession];
+// A session whose /users.json request is out. Returns that send.
+- (TeakRequestSend*)identifyInFlightFor:(TeakSession*)session {
   [self profileForSession:session blackhole:NO];
   [session.remoteConfiguration setValue:@{kTeakHostname : @{@"/me/profile" : @{@"batch" : @{@"time" : @600}}}}
                                  forKey:@"endpointConfigurations"];
   XCTAssertTrue([session setState:[TeakSession Configured]]);
   [session setValue:@"test-player" forKey:@"userId"];
   [session sendUserIdentifier];
-  TeakRequestSend* identify = [TeakTransmitRecorder lastTransmit];
+  return [TeakTransmitRecorder lastTransmit];
+}
+
+- (void)replyToIdentify:(TeakRequestSend*)identify {
+  [identify.request response:nil
+                     payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}
+                   withError:nil
+                     forSend:identify];
+}
+
+// An identify reply that arrives while Expiring causes no transition, so it has to run the held
+// write itself, or the write waits for the next foreground.
+- (void)testWriteHeldForIdentifyIsSentWhenTheReplyArrivesWhileExpiring {
+  TeakSession* session = [TeakSession currentSession];
+  TeakRequestSend* identify = [self identifyInFlightFor:session];
 
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
   [self setLevel:@"5"];
   [self drainOperationQueue];
   XCTAssertEqual([TeakTransmitRecorder transmitCount], 1u);
 
-  [identify.request response:nil
-                     payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}
-                   withError:nil
-                     forSend:identify];
+  [self replyToIdentify:identify];
 
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
     return [TeakTransmitRecorder transmitCount] == 2;
@@ -520,6 +530,24 @@ static const int GlobalQueueBlockers = 128;
 
   [self replyTo:[TeakTransmitRecorder lastTransmit]];
   XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the send completed");
+}
+
+// The app returns to the foreground, which holds currentSessionMutex, just as the reply arrives.
+- (void)testReturningToForegroundAsTheIdentifyReplyArrivesEndsIdentified {
+  TeakSession* session = [TeakSession currentSession];
+  TeakRequestSend* identify = [self identifyInFlightFor:session];
+  XCTAssertTrue([session setState:[TeakSession Expiring]]);
+
+  @synchronized(currentSessionMutex) {
+    [self replyToIdentify:identify];
+    // Long enough for the reply to reach the lock.
+    [NSThread sleepForTimeInterval:0.3];
+    XCTAssertTrue([session setState:session.previousState]);
+  }
+
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
+    return session.currentState == [TeakSession UserIdentified];
+  }), @"the session was left %@", session.currentState.name);
 }
 
 - (void)testNewWriteWhileExpiringDoesNotLoseToOneWaitingOnTheDrain {
