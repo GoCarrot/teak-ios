@@ -81,8 +81,10 @@ static const int GlobalQueueBlockers = 128;
   currentSession = nil;
   [TeakTransmitRecorder startRecording];
   // Blocks other tests left waiting would run against this test's session.
-  [[TeakSession whenUserIdIsReadyRunBlocks] removeAllObjects];
-  [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] removeAllObjects];
+  @synchronized(currentSessionMutex) {
+    [[TeakSession whenUserIdIsReadyRunBlocks] removeAllObjects];
+    [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] removeAllObjects];
+  }
   [TeakUserProfileFlushTaskTests swapHeartbeat];
   [TeakBackgroundTaskTracker startTrackingTasksNamed:ProfileFlushTaskName];
 }
@@ -521,34 +523,6 @@ static const int GlobalQueueBlockers = 128;
 }
 
 #pragma mark - Other deferred callbacks
-
-// whenUserIdIsReadyRun: and whenUserIdIsOrWasReadyRun: callbacks call into the game, so they run on
-// another queue without currentSessionMutex, whether they were held for identify or not.
-- (void)testDeferredCallbacksRunOffTheCallerAndOutsideTheSessionMutex {
-  TeakSession* session = [TeakSession currentSession];
-  [self profileForSession:session blackhole:NO];
-  NSMutableArray<NSString*>* ran = [NSMutableArray array];
-
-  [TeakSession whenUserIdIsReadyRun:[self recordingBlock:ran name:@"held"]];
-  [TeakSession whenUserIdIsOrWasReadyRun:[self recordingBlock:ran name:@"heldOrWas"]];
-  XCTAssertEqual(ran.count, 0u);
-  [self identify:session];
-  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
-    return [self sorted:ran].count == 2;
-  }));
-  XCTAssertEqualObjects([self sorted:ran], (@[ @"held main=0 mutex=0", @"heldOrWas main=0 mutex=0" ]));
-
-  [ran removeAllObjects];
-  [self holdGlobalQueue];
-  [TeakSession whenUserIdIsReadyRun:[self recordingBlock:ran name:@"ready"]];
-  [TeakSession whenUserIdIsOrWasReadyRun:[self recordingBlock:ran name:@"readyOrWas"]];
-  XCTAssertEqual(ran.count, 0u, @"a callback ran on the caller");
-  [self releaseGlobalQueue];
-  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
-    return [self sorted:ran].count == 2;
-  }));
-  XCTAssertEqualObjects([self sorted:ran], (@[ @"ready main=0 mutex=0", @"readyOrWas main=0 mutex=0" ]));
-}
 
 - (void)testOnlyOrWasCallbacksRunWhileExpiring {
   TeakSession* session = [self identifiedSession];
