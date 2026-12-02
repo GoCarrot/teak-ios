@@ -7,4 +7,5 @@
 - (TeakUserProfile*)initForSession:(TeakSession*)session withDictionary:(NSDictionary*)dictionary;
 - (void)setNumericAttribute:(double)value forKey:(NSString*)key;
 - (void)setStringAttribute:(NSString*)value forKey:(NSString*)key;
+- (void)sendHoldingBackgroundTask;
 @end

@@ -53,9 +53,9 @@ extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 @interface TeakSession ()
 // currentState/previousState are atomic: these state-machine fields are read in the
 // currentSessionMutex lock domain (the class methods) but written under @synchronized(self)
-// in -setState:. previousState is additionally written lock-free in the -sendUserIdentifier
-// request callback, so that read is otherwise wholly unsynchronized. atomic accessors
-// prevent a torn read across those boundaries.
+// in -setState:. previousState is additionally written in the -sendUserIdentifier request
+// callback, under currentSessionMutex rather than the self-lock. atomic accessors prevent a
+// torn read across those boundaries.
 @property (strong, atomic, readwrite) TeakState* currentState;
 @property (strong, atomic) TeakState* previousState;
 @property (strong, nonatomic) NSDate* startDate;
@@ -153,6 +153,20 @@ DefineTeakState(Expired, (@[]));
   return ret;
 }
 
+// Waiting blocks from +whenUserIdIsOrWasReadyRunInline:, which are property writes. They're kept
+// apart from whenUserIdIsReadyRunBlocks because the two are released on different terms. A write can
+// run while the session is Expiring after being identified, and a waiting one has to run then so it
+// can't land after a newer one. A waiting callback calls into the game, so it waits for
+// UserIdentified.
++ (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks {
+  static NSMutableArray* ret = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    ret = [[NSMutableArray alloc] init];
+  });
+  return ret;
+}
+
 + (NSMutableArray*)whenDeviceIsAwakeRunBlocks {
   static NSMutableArray* ret = nil;
   static dispatch_once_t onceToken;
@@ -205,6 +219,29 @@ DefineTeakState(Expired, (@[]));
     } else {
       [[TeakSession whenUserIdIsReadyRunBlocks] addObject:[block copy]];
     }
+  }
+}
+
++ (void)whenUserIdIsOrWasReadyRunInline:(nonnull UserIdReadyBlock)block {
+  @synchronized(currentSessionMutex) {
+    // Added before running, so this can't overtake a block that's still waiting.
+    [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] addObject:[block copy]];
+    TeakSession* session = currentSession;
+    TeakState* state = session.currentState;
+    if (state == [TeakSession UserIdentified] ||
+        (state == [TeakSession Expiring] && session.previousState == [TeakSession UserIdentified])) {
+      [TeakSession runInlineBlocks:session];
+    }
+  }
+}
+
+// Runs the waiting inline blocks in the order they were added. The caller holds currentSessionMutex.
++ (void)runInlineBlocks:(nonnull TeakSession*)session {
+  NSMutableArray* waiting = [TeakSession whenUserIdIsOrWasReadyRunInlineBlocks];
+  NSArray* blocks = [waiting copy];
+  [waiting removeAllObjects];
+  for (UserIdReadyBlock block in blocks) {
+    block(session);
   }
 }
 
@@ -427,10 +464,17 @@ DefineTeakState(Expired, (@[]));
 
                                                     // Assign new state
                                                     // Prevent warning for 'do_not_track_event'
-                                                    if (blockSelf.currentState == [TeakSession Expiring]) {
-                                                      blockSelf.previousState = [TeakSession UserIdentified];
-                                                    } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
-                                                      [blockSelf setState:[TeakSession UserIdentified]];
+                                                    // Under the lock the lifecycle transitions take, so the app can't go to the
+                                                    // background or return between reading the state and acting on it.
+                                                    @synchronized(currentSessionMutex) {
+                                                      if (blockSelf.currentState == [TeakSession Expiring]) {
+                                                        blockSelf.previousState = [TeakSession UserIdentified];
+                                                        // No transition, so nothing drains the waiting property writes. Run
+                                                        // them here, or they're lost if the app is closed before it returns.
+                                                        [TeakSession runInlineBlocks:blockSelf];
+                                                      } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
+                                                        [blockSelf setState:[TeakSession UserIdentified]];
+                                                      }
                                                     }
                                                   }];
 
@@ -972,6 +1016,8 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         // Process WhenUserIdIsReadyRun queue
         @synchronized(currentSessionMutex) {
+          [TeakSession runInlineBlocks:self];
+
           NSMutableArray* blocks = [TeakSession whenUserIdIsReadyRunBlocks];
           for (UserIdReadyBlock block in blocks) {
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -1020,16 +1066,8 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       self.heartbeat = nil;
       self.heartbeatQueue = nil;
 
-      // Send user profile out now. Single read: capture the profile that's live now rather than
-      // re-reading self.userProfile when the async block runs, which could be a different (or nil)
-      // value by then. No weakSelf/blockSelf needed — userProfile.session strongly retains this
-      // session (TeakRequest+Internal), so self can't be deallocated while userProfile is live.
-      TeakUserProfile* userProfile = self.userProfile;
-      if (userProfile != nil) {
-        dispatch_async([Teak operationQueue], ^{
-          [userProfile send];
-        });
-      }
+      // Send user profile out now, holding the app awake until that send is done
+      [self.userProfile sendHoldingBackgroundTask];
 
       // Reset duraation report and set it
       if(self.serverSessionId != nil) {
