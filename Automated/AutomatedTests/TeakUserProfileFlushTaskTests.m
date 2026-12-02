@@ -28,6 +28,7 @@ static const int GlobalQueueBlockers = 128;
 - (void)detachDeviceConfigurationObservers;
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile;
 - (void)sendHeartbeat;
+- (void)sendUserIdentifier;
 + (NSMutableArray*)whenUserIdIsReadyRunBlocks;
 + (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks;
 + (void)whenUserIdIsOrWasReadyRunInline:(UserIdReadyBlock)block;
@@ -584,22 +585,36 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   XCTAssertEqualObjects(ran, (@[ @"first", @"second" ]));
 }
 
-// A write held for identify, then a newer one while Expiring once the user has been identified: the
-// newer value has to be the one left after the held write has run too.
-- (void)testNewWriteWhileExpiringDoesNotLoseToOneHeldWhenTheReplyArrivedExpiring {
+// An identify reply that arrives while Expiring causes no transition, so it has to run the held
+// write itself, or the write waits for the next foreground.
+- (void)testWriteHeldForIdentifyIsSentWhenTheReplyArrivesWhileExpiring {
   TeakSession* session = [TeakSession currentSession];
-  TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
-  [session setValue:[TeakSession IdentifyingUser] forKey:@"currentState"];
-  [self setLevel:@"older"];
+  [self profileForSession:session blackhole:NO];
+  [session.remoteConfiguration setValue:@{kTeakHostname : @{@"/me/profile" : @{@"batch" : @{@"time" : @600}}}}
+                                 forKey:@"endpointConfigurations"];
+  XCTAssertTrue([session setState:[TeakSession Configured]]);
+  [session setValue:@"test-player" forKey:@"userId"];
+  [session sendUserIdentifier];
+  TeakRequestSend* identify = [self lastTransmit];
+
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  // An identify reply that arrives while Expiring only records that the user was identified.
-  [session setValue:[TeakSession UserIdentified] forKey:@"previousState"];
+  [self setLevel:@"5"];
+  [self drainOperationQueue];
+  XCTAssertEqual([self transmitCount], 1u);
 
-  [self setLevel:@"newer"];
-  XCTAssertTrue([session setState:[TeakSession UserIdentified]]);
-  [self settle];
+  [identify.request response:nil
+                     payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}
+                   withError:nil
+                     forSend:identify];
 
-  XCTAssertEqualObjects(profile.stringAttributes[@"level"], @"newer");
+  XCTAssertTrue([self waitUntil:^BOOL {
+    return [self transmitCount] == 2;
+  }], @"the held write wasn't sent");
+  XCTAssertEqualObjects([self lastTransmit].payload[@"string_attributes"][@"level"], @"5");
+  XCTAssertEqual([self openTaskCount], 1u, @"no background task was held over the send");
+
+  [self replyTo:[self lastTransmit]];
+  XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the send completed");
 }
 
 - (void)testNewWriteWhileExpiringDoesNotLoseToOneWaitingOnTheDrain {
