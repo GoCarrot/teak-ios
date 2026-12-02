@@ -45,6 +45,11 @@ DeclareTeakState(Expired);
 
 + (void)whenUserIdIsReadyRun:(nonnull UserIdReadyBlock)block;
 + (void)whenUserIdIsOrWasReadyRun:(nonnull UserIdReadyBlock)block;
+// Like +whenUserIdIsOrWasReadyRun:, but runs the block under currentSessionMutex instead of on a
+// global queue: on the calling thread, before returning, when it doesn't have to wait. Work the block
+// queues is therefore queued ahead of anything the caller does next. The block must only hand its
+// work to another queue.
++ (void)whenUserIdIsOrWasReadyRunInline:(nonnull UserIdReadyBlock)block;
 
 + (void)didLaunchWithData:(nonnull TeakLaunchDataOperation*)launchData;
 @end
