@@ -54,8 +54,8 @@ extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 // currentState/previousState are atomic: these state-machine fields are read in the
 // currentSessionMutex lock domain (the class methods) but written under @synchronized(self)
 // in -setState:. previousState is additionally written in the -sendUserIdentifier request
-// callback, outside the self-lock. atomic accessors prevent a torn read across those
-// boundaries.
+// callback, under currentSessionMutex rather than the self-lock. atomic accessors prevent a
+// torn read across those boundaries.
 @property (strong, atomic, readwrite) TeakState* currentState;
 @property (strong, atomic) TeakState* previousState;
 @property (strong, nonatomic) NSDate* startDate;
@@ -464,15 +464,17 @@ DefineTeakState(Expired, (@[]));
 
                                                     // Assign new state
                                                     // Prevent warning for 'do_not_track_event'
-                                                    if (blockSelf.currentState == [TeakSession Expiring]) {
-                                                      // No transition, so nothing drains the waiting property writes. Run
-                                                      // them here, or they're lost if the app is closed before it returns.
-                                                      @synchronized(currentSessionMutex) {
+                                                    // Under the lock the lifecycle transitions take, so the app can't go to the
+                                                    // background or return between reading the state and acting on it.
+                                                    @synchronized(currentSessionMutex) {
+                                                      if (blockSelf.currentState == [TeakSession Expiring]) {
                                                         blockSelf.previousState = [TeakSession UserIdentified];
+                                                        // No transition, so nothing drains the waiting property writes. Run
+                                                        // them here, or they're lost if the app is closed before it returns.
                                                         [TeakSession runInlineBlocks:blockSelf];
+                                                      } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
+                                                        [blockSelf setState:[TeakSession UserIdentified]];
                                                       }
-                                                    } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
-                                                      [blockSelf setState:[TeakSession UserIdentified]];
                                                     }
                                                   }];
 
