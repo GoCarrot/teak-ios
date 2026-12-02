@@ -417,6 +417,27 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the superseding send completed");
 }
 
+// A send with nothing of its own to wait on still takes over the task of the send it cancels.
+- (void)testSendAfterResumeKeepsFlushTaskUntilItsReply {
+  TeakSession* session = [self identifiedSession];
+  TeakUserProfile* profile = session.userProfile;
+  [self setPendingUpdate:profile value:@"5"];
+
+  [self flushOnExpiring:session];
+  TeakRequestSend* flush = [self lastTransmit];
+
+  XCTAssertTrue([session setState:[TeakSession UserIdentified]]);
+  [self setPendingUpdate:profile value:@"6"];
+  [profile send];
+  [self drainOperationQueue];
+  XCTAssertEqual([self transmitCount], 2u);
+  XCTAssertTrue(flush.cancelled);
+  XCTAssertEqual([self openTaskCount], 1u, @"the flush's task ended when its send was superseded");
+
+  [self replyTo:[self lastTransmit]];
+  XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the superseding send completed");
+}
+
 // A failed attempt that gets retried isn't the end of the send, so the task stays open while the
 // retry waits. Cancelling the send then means no reply will come.
 - (void)testTaskStaysOpenAcrossRetryWaitAndEndsOnCancel {
@@ -557,6 +578,39 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   XCTAssertEqualObjects(ran, (@[ @"first", @"second" ]));
 }
 
+// A write held for identify, then a newer one while Expiring once the user has been identified: the
+// newer value has to be the one left after the held write has run too.
+- (void)testNewWriteWhileExpiringDoesNotLoseToOneHeldWhenTheReplyArrivedExpiring {
+  TeakSession* session = [TeakSession currentSession];
+  TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
+  [session setValue:[TeakSession IdentifyingUser] forKey:@"currentState"];
+  [self setLevel:@"older"];
+  XCTAssertTrue([session setState:[TeakSession Expiring]]);
+  // An identify reply that arrives while Expiring only records that the user was identified.
+  [session setValue:[TeakSession UserIdentified] forKey:@"previousState"];
+
+  [self setLevel:@"newer"];
+  XCTAssertTrue([session setState:[TeakSession UserIdentified]]);
+  [self settle];
+
+  XCTAssertEqualObjects(profile.stringAttributes[@"level"], @"newer");
+}
+
+- (void)testNewWriteWhileExpiringDoesNotLoseToOneWaitingOnTheDrain {
+  TeakSession* session = [TeakSession currentSession];
+  TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
+  [self setLevel:@"older"];
+
+  [self holdGlobalQueue];
+  [self identify:session];
+  XCTAssertTrue([session setState:[TeakSession Expiring]]);
+  [self setLevel:@"newer"];
+  [self releaseGlobalQueue];
+  [self settle];
+
+  XCTAssertEqualObjects(profile.stringAttributes[@"level"], @"newer");
+}
+
 #pragma mark - Other deferred callbacks
 
 // whenUserIdIsReadyRun: and whenUserIdIsOrWasReadyRun: callbacks call into the game, so they run on
@@ -594,6 +648,8 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
 
   [TeakSession whenUserIdIsReadyRun:[self recordingBlock:ran name:@"ready"]];
   [TeakSession whenUserIdIsOrWasReadyRun:[self recordingBlock:ran name:@"orWas"]];
+  // A property write running now must not release the callback that's waiting.
+  [self setLevel:@"5"];
   [self settle];
   XCTAssertEqualObjects([self sorted:ran], (@[ @"orWas main=0 mutex=0" ]));
 
