@@ -24,16 +24,6 @@ NSTimeInterval TeakSameSessionDeltaSeconds = 120.0;
 TeakSession* currentSession;
 NSString* const currentSessionMutex = @"TeakCurrentSessionMutex";
 
-// Wraps `block` to run on a global queue, for callbacks that mustn't run under currentSessionMutex.
-static UserIdReadyBlock TeakOnGlobalQueue(UserIdReadyBlock block) {
-  UserIdReadyBlock copied = [block copy];
-  return ^(TeakSession* session) {
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-      copied(session);
-    });
-  };
-}
-
 // Dedicated leaf lock serializing every addObserver/removeObserver on the process-shared
 // deviceConfiguration singleton. Held directly across -init's three addObserver calls and
 // -detachDeviceConfigurationObservers' three removeObserver calls, so add/remove serialization is
@@ -193,6 +183,20 @@ DefineTeakState(Expired, (@[]));
   return ret;
 }
 
+// Waiting blocks from +whenUserIdIsOrWasReadyRunInline:, which are property writes. They're kept
+// apart from whenUserIdIsReadyRunBlocks because the two are released on different terms. A write can
+// run while the session is Expiring after being identified, and a waiting one has to run then so it
+// can't land after a newer one. A waiting callback calls into the game, so it waits for
+// UserIdentified.
++ (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks {
+  static NSMutableArray* ret = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    ret = [[NSMutableArray alloc] init];
+  });
+  return ret;
+}
+
 + (NSMutableArray*)whenDeviceIsAwakeRunBlocks {
   static NSMutableArray* ret = nil;
   static dispatch_once_t onceToken;
@@ -214,46 +218,61 @@ DefineTeakState(Expired, (@[]));
   }
 }
 
-// Runs `block` under currentSessionMutex: before returning if the user is identified, otherwise when
-// they next are. With `orWas`, a session that's Expiring after being identified counts as identified.
-// Held blocks run in the order they were added. A block must only hand its work to another queue.
-+ (void)whenUserIdIsReadyRunLocked:(nonnull UserIdReadyBlock)block orWas:(BOOL)orWas {
++ (void)whenUserIdIsReadyRun:(nonnull UserIdReadyBlock)block {
   @synchronized(currentSessionMutex) {
-    // The session is read under the lock, so a block handed on from here keeps the session that was
-    // current when it was added.
-    TeakSession* session = currentSession;
-    TeakState* state = session.currentState;
-    if (state == [TeakSession UserIdentified]) {
-      // The transition's drain may not have run yet. Run what's held first, so this can't overtake it.
-      [TeakSession runWhenUserIdIsReadyBlocks:session];
-      block(session);
-    } else if (orWas && state == [TeakSession Expiring] && session.previousState == [TeakSession UserIdentified]) {
-      block(session);
+    if (currentSession != nil && currentSession.currentState == [TeakSession UserIdentified]) {
+      // Bind to a local so the async block captures the session that was current
+      // under the lock. Reading the currentSession global from inside the block
+      // would re-read it after the lock is released, racing with reassignment.
+      TeakSession* session = currentSession;
+      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        block(session);
+      });
     } else {
       [[TeakSession whenUserIdIsReadyRunBlocks] addObject:[block copy]];
     }
   }
 }
 
-// The caller holds currentSessionMutex.
-+ (void)runWhenUserIdIsReadyBlocks:(nonnull TeakSession*)session {
-  NSMutableArray* held = [TeakSession whenUserIdIsReadyRunBlocks];
-  for (UserIdReadyBlock block in held) {
-    block(session);
-  }
-  [held removeAllObjects];
-}
-
-+ (void)whenUserIdIsReadyRun:(nonnull UserIdReadyBlock)block {
-  [TeakSession whenUserIdIsReadyRunLocked:TeakOnGlobalQueue(block) orWas:NO];
-}
-
 + (void)whenUserIdIsOrWasReadyRun:(nonnull UserIdReadyBlock)block {
-  [TeakSession whenUserIdIsReadyRunLocked:TeakOnGlobalQueue(block) orWas:YES];
+  @synchronized(currentSessionMutex) {
+    if (currentSession != nil && (currentSession.currentState == [TeakSession UserIdentified] ||
+                                  (currentSession.currentState == [TeakSession Expiring] &&
+                                   currentSession.previousState == [TeakSession UserIdentified]))) {
+      // Bind to a local so the async block captures the session that was current
+      // under the lock. Reading the currentSession global from inside the block
+      // would re-read it after the lock is released, racing with reassignment.
+      TeakSession* session = currentSession;
+      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        block(session);
+      });
+    } else {
+      [[TeakSession whenUserIdIsReadyRunBlocks] addObject:[block copy]];
+    }
+  }
 }
 
 + (void)whenUserIdIsOrWasReadyRunInline:(nonnull UserIdReadyBlock)block {
-  [TeakSession whenUserIdIsReadyRunLocked:block orWas:YES];
+  @synchronized(currentSessionMutex) {
+    // Added before running, so this can't overtake a block that's still waiting.
+    [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] addObject:[block copy]];
+    TeakSession* session = currentSession;
+    TeakState* state = session.currentState;
+    if (state == [TeakSession UserIdentified] ||
+        (state == [TeakSession Expiring] && session.previousState == [TeakSession UserIdentified])) {
+      [TeakSession runInlineBlocks:session];
+    }
+  }
+}
+
+// Runs the waiting inline blocks in the order they were added. The caller holds currentSessionMutex.
++ (void)runInlineBlocks:(nonnull TeakSession*)session {
+  NSMutableArray* waiting = [TeakSession whenUserIdIsOrWasReadyRunInlineBlocks];
+  NSArray* blocks = [waiting copy];
+  [waiting removeAllObjects];
+  for (UserIdReadyBlock block in blocks) {
+    block(session);
+  }
 }
 
 - (BOOL)setState:(nonnull TeakState*)newState {
@@ -1020,7 +1039,15 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         // Process WhenUserIdIsReadyRun queue
         @synchronized(currentSessionMutex) {
-          [TeakSession runWhenUserIdIsReadyBlocks:self];
+          [TeakSession runInlineBlocks:self];
+
+          NSMutableArray* blocks = [TeakSession whenUserIdIsReadyRunBlocks];
+          for (UserIdReadyBlock block in blocks) {
+            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+              block(self);
+            });
+          }
+          [blocks removeAllObjects];
         }
 
         // Process deep links and/or rewards

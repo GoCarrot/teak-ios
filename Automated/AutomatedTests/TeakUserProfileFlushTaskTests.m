@@ -30,6 +30,7 @@ static const int GlobalQueueBlockers = 128;
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile;
 - (void)sendHeartbeat;
 + (NSMutableArray*)whenUserIdIsReadyRunBlocks;
++ (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks;
 + (void)whenUserIdIsOrWasReadyRunInline:(UserIdReadyBlock)block;
 @end
 
@@ -79,8 +80,9 @@ static const int GlobalQueueBlockers = 128;
   [super setUp];
   currentSession = nil;
   [TeakTransmitRecorder startRecording];
-  // Blocks other tests left held would run against this test's session.
+  // Blocks other tests left waiting would run against this test's session.
   [[TeakSession whenUserIdIsReadyRunBlocks] removeAllObjects];
+  [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] removeAllObjects];
   [TeakUserProfileFlushTaskTests swapHeartbeat];
   [TeakBackgroundTaskTracker startTrackingTasksNamed:ProfileFlushTaskName];
 }
