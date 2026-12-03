@@ -33,14 +33,12 @@ Runs from the repo root. Uses the `Automated/Automated.xcworkspace` with `scan`.
 ```bash
 SCAN_XCARGS=IPHONEOS_DEPLOYMENT_TARGET=15.0 bundle exec fastlane test
 ```
-Don't change the project setting to 15.0. To build the framework locally on Xcode 27, point `XCODE_XCCONFIG_FILE` at an xcconfig outside the repo that sets the floor, then build:
+Don't change the project setting to 15.0. To build the framework on Xcode 27, override it with an xcconfig outside the repo. The build overwrites its outputs in the `../teak-ios-framework` checkout, so run it where that's OK and don't commit those files.
 ```bash
 printf 'IPHONEOS_DEPLOYMENT_TARGET = 15.0\n' > ~/teak-xcode27.xcconfig
 XCODE_XCCONFIG_FILE=~/teak-xcode27.xcconfig ./compile_xc_framework -d
 ```
-`-d` builds Debug (symbols, no optimization); drop it for Release. The 15.0 floor applies to these local builds only; the shipped binaries keep 11.0.
-
-Before you run it, know that `compile_xc_framework` overwrites the `teak-ios-framework` checkout next to this one (`../teak-ios-framework`) with its outputs. Run it where that checkout can be overwritten, and keep those files out of your commits.
+Drop `-d` for a Release build (`-d` builds Debug: symbols, no optimization). The 15.0 floor is local only; shipped binaries keep 11.0.
 
 ### Adding Tests
 
