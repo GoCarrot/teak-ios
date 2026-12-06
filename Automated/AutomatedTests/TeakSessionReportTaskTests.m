@@ -7,6 +7,7 @@
 #import "TeakRemoteConfiguration.h"
 #import "TeakRequest+Internal.h"
 #import "TeakSession.h"
+#import "TeakSessionFixtures.h"
 #import <Teak/Teak.h>
 
 extern TeakSession* currentSession;
@@ -30,15 +31,14 @@ extern TeakSession* currentSession;
 - (BOOL)reportTaskTest_transmitSend:(TeakRequestSend*)send;
 @end
 
-// Test-only swizzles. -transmitSend: records the send instead of hitting the network. Like the real
+// Test-only swizzle. -transmitSend: records the send instead of hitting the network. Like the real
 // one it gives the send a task once it's handed to the network, unless a test says the transmit
 // failed first (the real one reports such a failure and returns). The request and
-// -response:payload:withError:forSend: are production code. The UIApplication ones call through to
-// the real methods and track which /session_stop tasks are open.
+// -response:payload:withError:forSend: are production code. TeakBackgroundTaskTracker tracks which
+// /session_stop tasks are open.
 static NSString* const SessionStopTaskName = @"io.teak.sdk.sessionStop";
 static NSMutableArray<TeakRequestSend*>* reportTaskTest_transmits;
 static BOOL reportTaskTest_transmitReachesNetwork;
-static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
 
 @implementation TeakRequest (ReportTaskTesting)
 - (BOOL)reportTaskTest_transmitSend:(TeakRequestSend*)send {
@@ -48,31 +48,6 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
   if (!reportTaskTest_transmitReachesNetwork) return NO;
   send.task = [[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:@"https://example.invalid"]];
   return YES;
-}
-@end
-
-@interface UIApplication (ReportTaskTesting)
-- (UIBackgroundTaskIdentifier)reportTaskTest_beginBackgroundTaskWithName:(NSString*)name expirationHandler:(void (^)(void))handler;
-- (void)reportTaskTest_endBackgroundTask:(UIBackgroundTaskIdentifier)task;
-@end
-
-@implementation UIApplication (ReportTaskTesting)
-- (UIBackgroundTaskIdentifier)reportTaskTest_beginBackgroundTaskWithName:(NSString*)name expirationHandler:(void (^)(void))handler {
-  // Swapped, so this calls the real method.
-  UIBackgroundTaskIdentifier task = [self reportTaskTest_beginBackgroundTaskWithName:name expirationHandler:handler];
-  if ([name isEqualToString:SessionStopTaskName] && task != UIBackgroundTaskInvalid) {
-    @synchronized(reportTaskTest_openTasks) {
-      [reportTaskTest_openTasks addObject:@(task)];
-    }
-  }
-  return task;
-}
-
-- (void)reportTaskTest_endBackgroundTask:(UIBackgroundTaskIdentifier)task {
-  @synchronized(reportTaskTest_openTasks) {
-    [reportTaskTest_openTasks removeObject:@(task)];
-  }
-  [self reportTaskTest_endBackgroundTask:task];
 }
 @end
 
@@ -95,14 +70,10 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
   }
 }
 
-+ (void)swapMethods {
++ (void)swapTransmit {
   Class cls = [TeakRequest class];
   method_exchangeImplementations(class_getInstanceMethod(cls, @selector(transmitSend:)),
                                  class_getInstanceMethod(cls, @selector(reportTaskTest_transmitSend:)));
-  method_exchangeImplementations(class_getInstanceMethod([UIApplication class], @selector(beginBackgroundTaskWithName:expirationHandler:)),
-                                 class_getInstanceMethod([UIApplication class], @selector(reportTaskTest_beginBackgroundTaskWithName:expirationHandler:)));
-  method_exchangeImplementations(class_getInstanceMethod([UIApplication class], @selector(endBackgroundTask:)),
-                                 class_getInstanceMethod([UIApplication class], @selector(reportTaskTest_endBackgroundTask:)));
 }
 
 - (void)setUp {
@@ -110,19 +81,13 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
   currentSession = nil;
   reportTaskTest_transmits = [NSMutableArray array];
   reportTaskTest_transmitReachesNetwork = YES;
-  reportTaskTest_openTasks = [NSMutableSet set];
-  [TeakSessionReportTaskTests swapMethods];
+  [TeakSessionReportTaskTests swapTransmit];
+  [TeakBackgroundTaskTracker startTrackingTasksNamed:SessionStopTaskName];
 }
 
 - (void)tearDown {
-  NSSet<NSNumber*>* leftOpen;
-  @synchronized(reportTaskTest_openTasks) {
-    leftOpen = [reportTaskTest_openTasks copy];
-  }
-  for (NSNumber* task in leftOpen) {
-    [[UIApplication sharedApplication] endBackgroundTask:task.unsignedIntegerValue];
-  }
-  [TeakSessionReportTaskTests swapMethods];
+  [TeakBackgroundTaskTracker stopTracking];
+  [TeakSessionReportTaskTests swapTransmit];
   [Teak setSessionReportQueue:nil];
   [currentSession detachDeviceConfigurationObservers];
   if (currentSession != nil) [TeakEvent removeEventHandler:currentSession];
@@ -160,21 +125,8 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
                 });
 }
 
-- (BOOL)waitUntil:(BOOL (^)(void))condition timeout:(NSTimeInterval)timeout {
-  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
-  while ([deadline timeIntervalSinceNow] > 0) {
-    @autoreleasepool {
-      if (condition()) return YES;
-      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-    }
-  }
-  return condition();
-}
-
 - (NSUInteger)openTaskCount {
-  @synchronized(reportTaskTest_openTasks) {
-    return reportTaskTest_openTasks.count;
-  }
+  return [TeakBackgroundTaskTracker openTaskCount];
 }
 
 - (TeakRequestSend*)lastTransmit {
@@ -247,7 +199,7 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
 
   TeakRequestSend* send = [self lastTransmit];
   [send.request response:nil payload:@{} withError:nil forSend:send];
-  XCTAssertTrue([self waitUntil:^{ return (BOOL)([self openTaskCount] == 0); } timeout:5.0],
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^{ return (BOOL)([self openTaskCount] == 0); }),
                 @"the task was left open after /session_stop completed");
 }
 
@@ -320,7 +272,7 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
 
   TeakRequestSend* send = [self lastTransmit];
   [send.request response:nil payload:@{} withError:nil forSend:send];
-  XCTAssertTrue([self waitUntil:^{ return (BOOL)([self openTaskCount] == 0); } timeout:5.0],
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^{ return (BOOL)([self openTaskCount] == 0); }),
                 @"the task was left open after /session_stop completed");
 }
 

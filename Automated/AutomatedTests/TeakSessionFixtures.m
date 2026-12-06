@@ -1,5 +1,8 @@
 #import "TeakSessionFixtures.h"
 
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+
 #import "TeakAppConfiguration.h"
 #import "TeakDeviceConfiguration.h"
 #import "TeakRemoteConfiguration.h"
@@ -41,3 +44,78 @@
 }
 
 @end
+
+static NSString* trackedTaskName;
+static NSMutableSet<NSNumber*>* openTrackedTasks;
+
+@interface UIApplication (TeakBackgroundTaskTracker)
+- (UIBackgroundTaskIdentifier)taskTracker_beginBackgroundTaskWithName:(NSString*)name expirationHandler:(void (^)(void))handler;
+- (void)taskTracker_endBackgroundTask:(UIBackgroundTaskIdentifier)task;
+@end
+
+@implementation UIApplication (TeakBackgroundTaskTracker)
+- (UIBackgroundTaskIdentifier)taskTracker_beginBackgroundTaskWithName:(NSString*)name expirationHandler:(void (^)(void))handler {
+  // Swapped, so this calls the real method.
+  UIBackgroundTaskIdentifier task = [self taskTracker_beginBackgroundTaskWithName:name expirationHandler:handler];
+  if ([name isEqualToString:trackedTaskName] && task != UIBackgroundTaskInvalid) {
+    @synchronized(openTrackedTasks) {
+      [openTrackedTasks addObject:@(task)];
+    }
+  }
+  return task;
+}
+
+- (void)taskTracker_endBackgroundTask:(UIBackgroundTaskIdentifier)task {
+  @synchronized(openTrackedTasks) {
+    [openTrackedTasks removeObject:@(task)];
+  }
+  [self taskTracker_endBackgroundTask:task];
+}
+@end
+
+@implementation TeakBackgroundTaskTracker
+
++ (void)swapMethods {
+  Class cls = [UIApplication class];
+  method_exchangeImplementations(class_getInstanceMethod(cls, @selector(beginBackgroundTaskWithName:expirationHandler:)),
+                                 class_getInstanceMethod(cls, @selector(taskTracker_beginBackgroundTaskWithName:expirationHandler:)));
+  method_exchangeImplementations(class_getInstanceMethod(cls, @selector(endBackgroundTask:)),
+                                 class_getInstanceMethod(cls, @selector(taskTracker_endBackgroundTask:)));
+}
+
++ (void)startTrackingTasksNamed:(NSString*)name {
+  trackedTaskName = [name copy];
+  openTrackedTasks = [NSMutableSet set];
+  [self swapMethods];
+}
+
++ (void)stopTracking {
+  NSSet<NSNumber*>* leftOpen;
+  @synchronized(openTrackedTasks) {
+    leftOpen = [openTrackedTasks copy];
+  }
+  for (NSNumber* task in leftOpen) {
+    [[UIApplication sharedApplication] endBackgroundTask:task.unsignedIntegerValue];
+  }
+  [self swapMethods];
+  trackedTaskName = nil;
+}
+
++ (NSUInteger)openTaskCount {
+  @synchronized(openTrackedTasks) {
+    return openTrackedTasks.count;
+  }
+}
+
+@end
+
+BOOL TeakTestWaitUntil(NSTimeInterval timeout, BOOL (^condition)(void)) {
+  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+  while ([deadline timeIntervalSinceNow] > 0) {
+    @autoreleasepool {
+      if (condition()) return YES;
+      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+  }
+  return condition();
+}

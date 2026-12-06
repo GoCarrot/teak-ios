@@ -7,6 +7,7 @@
 #import "TeakRemoteConfiguration.h"
 #import "TeakRequest+Internal.h"
 #import "TeakSession.h"
+#import "TeakSessionFixtures.h"
 #import "TeakUserProfile.h"
 #import <Teak/Teak.h>
 
@@ -26,12 +27,11 @@ static NSString* const ProfileFlushTaskName = @"io.teak.sdk.profileFlush";
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile;
 @end
 
-// Test-only swizzles. -transmitSend: records the send instead of hitting the network, and reports it
-// handed to the network unless a test says otherwise. The UIApplication ones call through to the real
-// methods and track which profile-flush tasks are open.
+// Test-only swizzle. -transmitSend: records the send instead of hitting the network, and reports it
+// handed to the network unless a test says otherwise. TeakBackgroundTaskTracker tracks which
+// profile-flush tasks are open.
 static NSMutableArray<TeakRequestSend*>* flushTaskTest_transmits;
 static BOOL flushTaskTest_transmitReachesNetwork;
-static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
 
 @interface TeakRequest (ProfileFlushTaskTesting)
 - (BOOL)flushTaskTest_transmitSend:(TeakRequestSend*)send;
@@ -45,31 +45,6 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   if (!flushTaskTest_transmitReachesNetwork) return NO;
   send.task = [[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:@"https://example.invalid"]];
   return YES;
-}
-@end
-
-@interface UIApplication (ProfileFlushTaskTesting)
-- (UIBackgroundTaskIdentifier)flushTaskTest_beginBackgroundTaskWithName:(NSString*)name expirationHandler:(void (^)(void))handler;
-- (void)flushTaskTest_endBackgroundTask:(UIBackgroundTaskIdentifier)task;
-@end
-
-@implementation UIApplication (ProfileFlushTaskTesting)
-- (UIBackgroundTaskIdentifier)flushTaskTest_beginBackgroundTaskWithName:(NSString*)name expirationHandler:(void (^)(void))handler {
-  // Swapped, so this calls the real method.
-  UIBackgroundTaskIdentifier task = [self flushTaskTest_beginBackgroundTaskWithName:name expirationHandler:handler];
-  if ([name isEqualToString:ProfileFlushTaskName] && task != UIBackgroundTaskInvalid) {
-    @synchronized(flushTaskTest_openTasks) {
-      [flushTaskTest_openTasks addObject:@(task)];
-    }
-  }
-  return task;
-}
-
-- (void)flushTaskTest_endBackgroundTask:(UIBackgroundTaskIdentifier)task {
-  @synchronized(flushTaskTest_openTasks) {
-    [flushTaskTest_openTasks removeObject:@(task)];
-  }
-  [self flushTaskTest_endBackgroundTask:task];
 }
 @end
 
@@ -92,13 +67,9 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   }
 }
 
-+ (void)swapMethods {
++ (void)swapTransmit {
   method_exchangeImplementations(class_getInstanceMethod([TeakRequest class], @selector(transmitSend:)),
                                  class_getInstanceMethod([TeakRequest class], @selector(flushTaskTest_transmitSend:)));
-  method_exchangeImplementations(class_getInstanceMethod([UIApplication class], @selector(beginBackgroundTaskWithName:expirationHandler:)),
-                                 class_getInstanceMethod([UIApplication class], @selector(flushTaskTest_beginBackgroundTaskWithName:expirationHandler:)));
-  method_exchangeImplementations(class_getInstanceMethod([UIApplication class], @selector(endBackgroundTask:)),
-                                 class_getInstanceMethod([UIApplication class], @selector(flushTaskTest_endBackgroundTask:)));
 }
 
 - (void)setUp {
@@ -106,20 +77,14 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   currentSession = nil;
   flushTaskTest_transmits = [NSMutableArray array];
   flushTaskTest_transmitReachesNetwork = YES;
-  flushTaskTest_openTasks = [NSMutableSet set];
-  [TeakUserProfileFlushTaskTests swapMethods];
+  [TeakUserProfileFlushTaskTests swapTransmit];
+  [TeakBackgroundTaskTracker startTrackingTasksNamed:ProfileFlushTaskName];
 }
 
 - (void)tearDown {
   if (self.operationQueueHold != nil) [self releaseOperationQueue];
-  NSSet<NSNumber*>* leftOpen;
-  @synchronized(flushTaskTest_openTasks) {
-    leftOpen = [flushTaskTest_openTasks copy];
-  }
-  for (NSNumber* task in leftOpen) {
-    [[UIApplication sharedApplication] endBackgroundTask:task.unsignedIntegerValue];
-  }
-  [TeakUserProfileFlushTaskTests swapMethods];
+  [TeakBackgroundTaskTracker stopTracking];
+  [TeakUserProfileFlushTaskTests swapTransmit];
   [self.configuredRemoteConfiguration setValue:self.savedEndpointConfigurations forKey:@"endpointConfigurations"];
   [currentSession detachDeviceConfigurationObservers];
   if (currentSession != nil) [TeakEvent removeEventHandler:currentSession];
@@ -181,9 +146,7 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
 }
 
 - (NSUInteger)openTaskCount {
-  @synchronized(flushTaskTest_openTasks) {
-    return flushTaskTest_openTasks.count;
-  }
+  return [TeakBackgroundTaskTracker openTaskCount];
 }
 
 - (NSUInteger)transmitCount {
@@ -214,23 +177,13 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   TeakRequestSend* send = [self lastTransmit];
   NSError* timedOut = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil];
   [send.request response:nil payload:@{} withError:timedOut forSend:send];
-  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
-  while (send.socketErrorRetries == 0 && [deadline timeIntervalSinceNow] > 0) {
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-  }
+  TeakTestWaitUntil(5.0, ^{ return (BOOL)(send.socketErrorRetries > 0); });
   XCTAssertEqual(send.socketErrorRetries, 1u, @"the failed attempt wasn't scheduled for a retry");
   return send;
 }
 
 - (BOOL)waitForNoOpenTasks {
-  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
-  while ([deadline timeIntervalSinceNow] > 0) {
-    @autoreleasepool {
-      if ([self openTaskCount] == 0) return YES;
-      [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-    }
-  }
-  return [self openTaskCount] == 0;
+  return TeakTestWaitUntil(5.0, ^{ return (BOOL)([self openTaskCount] == 0); });
 }
 
 #pragma mark - Tests
@@ -323,13 +276,11 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   }
 
   [self replyTo:[self lastTransmit]];
-  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
-  while ([deadline timeIntervalSinceNow] > 0) {
+  TeakTestWaitUntil(5.0, ^{
     @synchronized(ran) {
-      if (ran.count == 3) break;
+      return (BOOL)(ran.count == 3);
     }
-    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-  }
+  });
   @synchronized(ran) {
     XCTAssertEqualObjects(ran, (@[ @"first", @"second", @"third" ]));
   }

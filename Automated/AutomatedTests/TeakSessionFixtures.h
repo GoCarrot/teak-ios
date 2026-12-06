@@ -15,3 +15,21 @@
 + (nonnull TeakSession*)mockSessionWithEndpointConfigurations:(nonnull NSDictionary*)endpointConfigurations requestTimeoutInterval:(NSTimeInterval)requestTimeoutInterval;
 
 @end
+
+/// Tracks which background tasks with one name are open, by swapping in UIApplication begin/end
+/// methods that call through to the real ones. Start it in setUp and stop it in tearDown.
+@interface TeakBackgroundTaskTracker : NSObject
+
+/// Starts tracking tasks begun with `name`.
++ (void)startTrackingTasksNamed:(nonnull NSString*)name;
+
+/// Ends any tracked task a test left open, then stops tracking.
++ (void)stopTracking;
+
+/// How many tracked tasks are open now.
++ (NSUInteger)openTaskCount;
+
+@end
+
+/// Runs the current run loop until `condition` is true or `timeout` passes. Returns the last result.
+BOOL TeakTestWaitUntil(NSTimeInterval timeout, BOOL (^_Nonnull condition)(void));
