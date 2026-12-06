@@ -286,16 +286,17 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
   XCTAssertEqual([self openTaskCount], 0u);
 }
 
-// Coming back to the game and leaving again schedules a second report while the first, canceled one
-// still waits on the queue. When the first runs it must leave the second report's task open.
+// Leaving the game twice schedules a second report while the first, canceled one still waits on the
+// queue. When the first runs it must leave the second report's task open.
 - (void)testCanceledReportLeavesTheNextReportsTaskOpen {
   dispatch_queue_t queue = nil;
   TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:NO claimHook:nil];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertTrue([session setState:[TeakSession UserIdentified]]);
-  XCTAssertEqual([self openTaskCount], 0u, @"coming back left the first report's task open");
+  // Configured, not UserIdentified: this session has no user, and going Expiring again cancels the
+  // first report the same way coming back does.
+  XCTAssertTrue([session setState:[TeakSession Configured]]);
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertEqual([self openTaskCount], 1u);
+  XCTAssertEqual([self openTaskCount], 1u, @"the first report's task was left open, or the second wasn't begun");
 
   [self releaseReportQueue:queue];
 
