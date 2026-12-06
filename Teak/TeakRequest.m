@@ -133,12 +133,12 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 
 @interface TeakRequestSend () {
   // Run in order once the send is done. Guarded by @synchronized(self).
-  NSMutableArray<dispatch_block_t>* _completions;
+  NSMutableArray<dispatch_block_t>* _completionHandlers;
   // YES once the send is done: its last reply has been handled, it was cancelled, or it never
   // reached the network. Guarded by @synchronized(self).
   BOOL _finished;
 }
-// Marks the send done and runs its completions.
+// Marks the send done and runs its completion handlers.
 - (void)finish;
 @end
 
@@ -184,38 +184,38 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
   [self finish];
 }
 
-- (void)addCompletion:(dispatch_block_t)completion {
-  if (completion == nil) return;
+- (void)addCompletionHandler:(dispatch_block_t)completionHandler {
+  if (completionHandler == nil) return;
   BOOL runNow = NO;
   @synchronized(self) {
     if (_finished) {
       runNow = YES;
     } else {
-      if (_completions == nil) _completions = [[NSMutableArray alloc] init];
-      [_completions addObject:[completion copy]];
+      if (_completionHandlers == nil) _completionHandlers = [[NSMutableArray alloc] init];
+      [_completionHandlers addObject:[completionHandler copy]];
     }
   }
-  if (runNow) completion();
+  if (runNow) completionHandler();
 }
 
-- (NSArray<dispatch_block_t>*)takeCompletions {
+- (NSArray<dispatch_block_t>*)takeCompletionHandlers {
   @synchronized(self) {
-    NSArray<dispatch_block_t>* completions = _completions ?: @[];
-    _completions = nil;
-    return completions;
+    NSArray<dispatch_block_t>* completionHandlers = _completionHandlers ?: @[];
+    _completionHandlers = nil;
+    return completionHandlers;
   }
 }
 
 - (void)finish {
-  NSArray<dispatch_block_t>* completions;
+  NSArray<dispatch_block_t>* completionHandlers;
   @synchronized(self) {
     _finished = YES;
-    completions = _completions;
-    _completions = nil;
+    completionHandlers = _completionHandlers;
+    _completionHandlers = nil;
   }
-  // Outside the lock: a completion may call into UIKit or take other locks.
-  for (dispatch_block_t completion in completions) {
-    completion();
+  // Outside the lock: a completion handler may call into UIKit or take other locks.
+  for (dispatch_block_t completionHandler in completionHandlers) {
+    completionHandler();
   }
 }
 
@@ -414,18 +414,18 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 }
 
 - (BOOL)send {
-  return [self sendWithCompletion:nil];
+  return [self sendWithCompletionHandler:nil];
 }
 
-- (BOOL)sendWithCompletion:(dispatch_block_t)completion {
-  return [self sendWithCompletions:completion == nil ? @[] : @[ completion ]];
+- (BOOL)sendWithCompletionHandler:(dispatch_block_t)completionHandler {
+  return [self sendWithCompletionHandlers:completionHandler == nil ? @[] : @[ completionHandler ]];
 }
 
-- (BOOL)sendWithCompletions:(NSArray<dispatch_block_t>*)completions {
+- (BOOL)sendWithCompletionHandlers:(NSArray<dispatch_block_t>*)completionHandlers {
   if (self.blackhole) {
     TeakLog_i(@"request.blackholed", @{@"endpoint" : _(self.endpoint)});
-    for (dispatch_block_t completion in completions) {
-      completion();
+    for (dispatch_block_t completionHandler in completionHandlers) {
+      completionHandler();
     }
     return NO;
   }
@@ -436,8 +436,8 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     // Each send is a new logical request: its own request_id, and its own copy of
     // the payload as it stands now.
     send = [[TeakRequestSend alloc] initWithRequest:self];
-    for (dispatch_block_t completion in completions) {
-      [send addCompletion:completion];
+    for (dispatch_block_t completionHandler in completionHandlers) {
+      [send addCompletionHandler:completionHandler];
     }
     self.currentSend = send;
 
@@ -451,8 +451,8 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     if (send != nil) {
       [send finish];
     } else {
-      for (dispatch_block_t completion in completions) {
-        completion();
+      for (dispatch_block_t completionHandler in completionHandlers) {
+        completionHandler();
       }
     }
   }

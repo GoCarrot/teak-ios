@@ -68,10 +68,10 @@
 }
 
 // Starts a send only when an attribute change is pending. The send happens on the operation queue,
-// so this always returns YES. `completion` runs once the send carrying the update is done. With no
+// so this always returns YES. `completionHandler` runs once the send carrying the update is done. With no
 // update pending it waits on the send still in flight or waiting to retry, which carries the last
 // update, or runs right away if there's none.
-- (BOOL)sendWithCompletion:(dispatch_block_t)completion {
+- (BOOL)sendWithCompletionHandler:(dispatch_block_t)completionHandler {
   // Hop onto the serial operationQueue that setAttribute:forKey:inDictionary: mutates the
   // attribute dictionaries on, so these reads are never concurrent with those writes.
   dispatch_async([Teak operationQueue], ^{
@@ -95,18 +95,18 @@
       // its attempt in flight land after this one with older values. Whatever was waiting on the
       // last one now waits on this one.
       TeakRequestSend* lastSend = self.currentSend;
-      NSMutableArray<dispatch_block_t>* completions = [[lastSend takeCompletions] mutableCopy] ?: [[NSMutableArray alloc] init];
+      NSMutableArray<dispatch_block_t>* completionHandlers = [[lastSend takeCompletionHandlers] mutableCopy] ?: [[NSMutableArray alloc] init];
       [lastSend cancel];
-      if (completion != nil) [completions addObject:completion];
-      [super sendWithCompletions:completions];
+      if (completionHandler != nil) [completionHandlers addObject:completionHandler];
+      [super sendWithCompletionHandlers:completionHandlers];
 
       self.firstSetTime = nil;
     } else {
       TeakRequestSend* lastSend = self.currentSend;
       if (lastSend != nil) {
-        [lastSend addCompletion:completion];
-      } else if (completion != nil) {
-        completion();
+        [lastSend addCompletionHandler:completionHandler];
+      } else if (completionHandler != nil) {
+        completionHandler();
       }
     }
   });

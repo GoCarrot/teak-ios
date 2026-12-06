@@ -247,7 +247,7 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the superseding send completed");
 }
 
-// Every completion waiting on a send runs once that send is done, in the order they were added,
+// Every completion handler waiting on a send runs once that send is done, in the order they were added,
 // including those a superseding send took over.
 - (void)testEveryWaitingCompletionRunsInOrder {
   TeakSession* session = [TeakSession currentSession];
@@ -262,17 +262,17 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   };
 
   [self setPendingUpdate:profile value:@"5"];
-  [profile sendWithCompletion:record(@"first")];
-  [profile sendWithCompletion:record(@"second")];
+  [profile sendWithCompletionHandler:record(@"first")];
+  [profile sendWithCompletionHandler:record(@"second")];
   [self drainOperationQueue];
   XCTAssertEqual([self transmitCount], 1u, @"a send with nothing pending went out");
 
   [self setPendingUpdate:profile value:@"6"];
-  [profile sendWithCompletion:record(@"third")];
+  [profile sendWithCompletionHandler:record(@"third")];
   [self drainOperationQueue];
   XCTAssertEqual([self transmitCount], 2u);
   @synchronized(ran) {
-    XCTAssertEqualObjects(ran, @[], @"a completion ran before its send was done");
+    XCTAssertEqualObjects(ran, @[], @"a completion handler ran before its send was done");
   }
 
   [self replyTo:[self lastTransmit]];

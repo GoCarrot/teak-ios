@@ -1056,7 +1056,7 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       // there when there's nothing to send.
       TeakUserProfile* userProfile = self.userProfile;
       if (userProfile != nil) {
-        [userProfile sendWithCompletion:TeakBeginBackgroundTask(@"io.teak.sdk.profileFlush")];
+        [userProfile sendWithCompletionHandler:TeakBeginBackgroundTask(@"io.teak.sdk.profileFlush")];
       }
 
       // Reset duraation report and set it
@@ -1110,7 +1110,7 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
                                                     method:TeakRequest_POST
                                                   callback:nil];
     if (request != nil) {
-      [request sendWithCompletion:endTask];
+      [request sendWithCompletionHandler:endTask];
       return;
     }
   }
