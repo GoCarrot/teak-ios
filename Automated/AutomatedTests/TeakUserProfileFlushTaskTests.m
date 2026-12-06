@@ -294,6 +294,47 @@ static NSMutableSet<NSNumber*>* flushTaskTest_openTasks;
   XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the superseding send completed");
 }
 
+// Every completion waiting on a send runs once that send is done, in the order they were added,
+// including those a superseding send took over.
+- (void)testEveryWaitingCompletionRunsInOrder {
+  TeakSession* session = [TeakSession currentSession];
+  TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
+  NSMutableArray<NSString*>* ran = [NSMutableArray array];
+  dispatch_block_t (^record)(NSString*) = ^(NSString* name) {
+    return ^{
+      @synchronized(ran) {
+        [ran addObject:name];
+      }
+    };
+  };
+
+  [self setPendingUpdate:profile value:@"5"];
+  [profile sendWithCompletion:record(@"first")];
+  [profile sendWithCompletion:record(@"second")];
+  [self drainOperationQueue];
+  XCTAssertEqual([self transmitCount], 1u, @"a send with nothing pending went out");
+
+  [self setPendingUpdate:profile value:@"6"];
+  [profile sendWithCompletion:record(@"third")];
+  [self drainOperationQueue];
+  XCTAssertEqual([self transmitCount], 2u);
+  @synchronized(ran) {
+    XCTAssertEqualObjects(ran, @[], @"a completion ran before its send was done");
+  }
+
+  [self replyTo:[self lastTransmit]];
+  NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+  while ([deadline timeIntervalSinceNow] > 0) {
+    @synchronized(ran) {
+      if (ran.count == 3) break;
+    }
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  @synchronized(ran) {
+    XCTAssertEqualObjects(ran, (@[ @"first", @"second", @"third" ]));
+  }
+}
+
 // A failed attempt that gets retried isn't the end of the send, so the task stays open while the
 // retry waits. Cancelling the send then means no reply will come.
 - (void)testTaskStaysOpenAcrossRetryWaitAndEndsOnCancel {
