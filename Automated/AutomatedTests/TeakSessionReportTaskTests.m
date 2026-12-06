@@ -251,6 +251,21 @@ static NSMutableSet<NSNumber*>* reportTaskTest_openTasks;
                 @"the task was left open after /session_stop completed");
 }
 
+// The server session id can be cleared while the report waits on its queue, leaving nothing to
+// send. The task ends when the report runs.
+- (void)testTaskEndsWhenTheServerSessionIdIsGoneByTheTimeTheReportRuns {
+  dispatch_queue_t queue = nil;
+  TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:NO claimHook:nil];
+  XCTAssertTrue([session setState:[TeakSession Expiring]]);
+  XCTAssertEqual([self openTaskCount], 1u);
+  session.serverSessionId = nil;
+
+  [self releaseReportQueue:queue];
+
+  XCTAssertEqual([self transmitCount], 0u, @"/session_stop was sent with no server session id");
+  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open with nothing to send");
+}
+
 // A send that fails before reaching the network is reported and returns, so no reply is coming. The
 // task can't wait for one.
 - (void)testTaskEndsWhenTheSendNeverReachesTheNetwork {
