@@ -132,7 +132,8 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 ///// TeakRequestSend impl
 
 @interface TeakRequestSend () {
-  dispatch_block_t _completion;
+  // Run in order once the send is done. Guarded by @synchronized(self).
+  NSMutableArray<dispatch_block_t>* _completions;
   // YES once the send is done: its last reply has been handled, it was cancelled, or it never
   // reached the network. Guarded by @synchronized(self).
   BOOL _finished;
@@ -190,33 +191,32 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
     if (_finished) {
       runNow = YES;
     } else {
-      dispatch_block_t earlier = _completion;
-      _completion = earlier == nil ? [completion copy] : [^{
-        earlier();
-        completion();
-      } copy];
+      if (_completions == nil) _completions = [[NSMutableArray alloc] init];
+      [_completions addObject:[completion copy]];
     }
   }
   if (runNow) completion();
 }
 
-- (dispatch_block_t)takeCompletion {
+- (NSArray<dispatch_block_t>*)takeCompletions {
   @synchronized(self) {
-    dispatch_block_t completion = _completion;
-    _completion = nil;
-    return completion;
+    NSArray<dispatch_block_t>* completions = _completions ?: @[];
+    _completions = nil;
+    return completions;
   }
 }
 
 - (void)finish {
-  dispatch_block_t completion;
+  NSArray<dispatch_block_t>* completions;
   @synchronized(self) {
     _finished = YES;
-    completion = _completion;
-    _completion = nil;
+    completions = _completions;
+    _completions = nil;
   }
   // Outside the lock: a completion may call into UIKit or take other locks.
-  if (completion != nil) completion();
+  for (dispatch_block_t completion in completions) {
+    completion();
+  }
 }
 
 - (NSDictionary*)to_h {
@@ -418,9 +418,15 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 }
 
 - (BOOL)sendWithCompletion:(dispatch_block_t)completion {
+  return [self sendWithCompletions:completion == nil ? @[] : @[ completion ]];
+}
+
+- (BOOL)sendWithCompletions:(NSArray<dispatch_block_t>*)completions {
   if (self.blackhole) {
     TeakLog_i(@"request.blackholed", @{@"endpoint" : _(self.endpoint)});
-    if (completion != nil) completion();
+    for (dispatch_block_t completion in completions) {
+      completion();
+    }
     return NO;
   }
 
@@ -430,7 +436,9 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     // Each send is a new logical request: its own request_id, and its own copy of
     // the payload as it stands now.
     send = [[TeakRequestSend alloc] initWithRequest:self];
-    [send addCompletion:completion];
+    for (dispatch_block_t completion in completions) {
+      [send addCompletion:completion];
+    }
     self.currentSend = send;
 
     teak_log_breadcrumb(@"request.send.constructed");
@@ -442,8 +450,10 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
   if (!transmitted) {
     if (send != nil) {
       [send finish];
-    } else if (completion != nil) {
-      completion();
+    } else {
+      for (dispatch_block_t completion in completions) {
+        completion();
+      }
     }
   }
   return transmitted;

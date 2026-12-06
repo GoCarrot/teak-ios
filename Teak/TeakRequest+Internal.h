@@ -29,9 +29,9 @@ extern const NSUInteger TeakRequestMaxSocketRetries;
 // Runs `completion` once the send is done, or right away if it already is. Runs once per send
 // whatever ends it, unlike the request's callback, which only runs for a reply.
 - (void)addCompletion:(nullable dispatch_block_t)completion;
-// Removes and returns the completions not yet run, so a send that replaces this one can run them
-// instead.
-- (nullable dispatch_block_t)takeCompletion;
+// Removes and returns the completions not yet run, in the order they were added, so a send that
+// replaces this one can run them instead.
+- (nonnull NSArray<dispatch_block_t>*)takeCompletions;
 - (nonnull NSDictionary*)to_h;
 @end
 
@@ -55,6 +55,9 @@ extern const NSUInteger TeakRequestMaxSocketRetries;
 // cancelled, or right away if nothing was handed to the network. A batch gates only in -send, so
 // don't call this on one.
 - (BOOL)sendWithCompletion:(nullable dispatch_block_t)completion;
+// -sendWithCompletion: for several completions, run in order. Skips the gate a subclass puts in
+// -sendWithCompletion:, so call it on super from inside that gate.
+- (BOOL)sendWithCompletions:(nonnull NSArray<dispatch_block_t>*)completions;
 
 // Puts one send on the wire. -send builds a new send and transmits it; a retry transmits
 // the same send again without going back through -send, so the gates subclasses put in

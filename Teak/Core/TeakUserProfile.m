@@ -95,16 +95,10 @@
       // its attempt in flight land after this one with older values. Whatever was waiting on the
       // last one now waits on this one.
       TeakRequestSend* lastSend = self.currentSend;
-      dispatch_block_t waiting = [lastSend takeCompletion];
+      NSMutableArray<dispatch_block_t>* completions = [[lastSend takeCompletions] mutableCopy] ?: [[NSMutableArray alloc] init];
       [lastSend cancel];
-      dispatch_block_t both = completion;
-      if (waiting != nil) {
-        both = completion == nil ? waiting : ^{
-          waiting();
-          completion();
-        };
-      }
-      [super sendWithCompletion:both];
+      if (completion != nil) [completions addObject:completion];
+      [super sendWithCompletions:completions];
 
       self.firstSetTime = nil;
     } else {
