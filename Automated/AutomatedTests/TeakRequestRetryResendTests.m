@@ -35,11 +35,14 @@ extern NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionar
 // instead of hitting the network. Everything above it -- -send, the subclass overrides,
 // -response:payload:withError:forSend:, the retry gates -- is production code.
 static NSMutableArray<TeakRequestSend*>* retryTest_transmits;
+// When each of those went out, index for index.
+static NSMutableArray<NSDate*>* retryTest_transmitDates;
 
 @implementation TeakRequest (RetryResendTest)
 - (BOOL)retryTest_transmitSend:(TeakRequestSend*)send {
   @synchronized(retryTest_transmits) {
     [retryTest_transmits addObject:send];
+    [retryTest_transmitDates addObject:[NSDate date]];
   }
   return YES;
 }
@@ -60,6 +63,7 @@ static NSMutableArray<TeakRequestSend*>* retryTest_transmits;
 
 - (void)setUp {
   retryTest_transmits = [NSMutableArray array];
+  retryTest_transmitDates = [NSMutableArray array];
   [TeakRequestRetryResendTests swapTransmit];
 }
 
@@ -211,15 +215,6 @@ static NSMutableArray<TeakRequestSend*>* retryTest_transmits;
 
 #pragma mark - TeakUserProfile
 
-- (void)testProfileRetriesAfterSocketError {
-  TeakUserProfile* profile = [self makeProfile];
-  [self sendProfile:profile value:@"a" expectingTransmits:1];
-
-  [self deliver:profile status:0 error:[self socketError]];
-
-  XCTAssertEqual([self waitForTransmits:2 of:profile timeout:4.0], 2u, @"retry was swallowed instead of resending");
-}
-
 - (void)testProfileRetriesAfterServerError {
   TeakUserProfile* profile = [self makeProfile];
   [self sendProfile:profile value:@"a" expectingTransmits:1];
@@ -290,7 +285,7 @@ static NSMutableArray<TeakRequestSend*>* retryTest_transmits;
 
 // The number belongs to the payload, not the attempt: a retry resends the same one.
 - (void)testRetryKeepsItsProfileSeq {
-  TeakUserProfile* profile = [self makeProfile];
+  TeakUserProfile* profile = [self makeProfileWithSession:[self makeMockSessionWithLadder:@[ @0, @0 ]]];
   [self sendProfile:profile value:@"a" expectingTransmits:1];
   [self deliver:profile status:503 error:nil];
   XCTAssertEqual([self waitForTransmits:2 of:profile timeout:3.0], 2u);
@@ -393,8 +388,8 @@ static NSMutableArray<TeakRequestSend*>* retryTest_transmits;
   [self deliver:profile status:503 error:nil forSend:sends[0]];
 
   XCTAssertEqual([self settledTransmitsOf:profile], 2u, @"a stale failure was retried");
-  XCTAssertEqual(sends[0].serverErrorRetries, 0u);
-  XCTAssertEqual(sends[1].serverErrorRetries, 0u);
+  XCTAssertEqual(sends[0].retries, 0u);
+  XCTAssertEqual(sends[1].retries, 0u);
 }
 
 // Only the profile knows its sends are complete, so only it cancels the last one. A request
@@ -483,80 +478,99 @@ static NSMutableArray<TeakRequestSend*>* retryTest_transmits;
 
 #pragma mark - What retries
 
-// A reply with a status below 500 is an answer, not a failure to retry.
-- (void)testHttpErrorWithoutLadderIsNotRetried {
-  TeakRequest* request = [self makePlainRequest];
-  [request send];
-  XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
-
-  [self deliver:request status:404 error:nil];
-
-  XCTAssertEqual([self settledTransmitsOf:request], 1u);
+// Every way an attempt can fail that the ladder retries: no reply at all, and a 5xx reply.
+- (NSArray<NSDictionary*>*)ladderFailures {
+  return @[
+    @{@"name" : @"timeout", @"status" : @0, @"error" : [self urlError:NSURLErrorTimedOut]},
+    @{@"name" : @"connection lost", @"status" : @0, @"error" : [self urlError:NSURLErrorNetworkConnectionLost]},
+    @{@"name" : @"socket closed", @"status" : @0, @"error" : [self socketError]},
+    @{@"name" : @"500", @"status" : @500, @"error" : [NSNull null]}
+  ];
 }
 
-// Only a 5xx reply climbs the ladder: after the one no-response retry, a configured ladder
-// ([0] here) must not retry the same failure again.
-- (void)testNoResponseFailureDoesNotClimbTheLadder {
-  TeakBatchedRequest* batch = [self sendBatchedEvent];
-  XCTAssertEqual([self waitForTransmits:1 of:batch timeout:3.0], 1u);
-
-  [self deliver:batch status:0 error:[self urlError:NSURLErrorTimedOut]];
-  XCTAssertEqual([self waitForTransmits:2 of:batch timeout:4.0], 2u);
-
-  [self deliver:batch status:0 error:[self urlError:NSURLErrorTimedOut]];
-  XCTAssertEqual([self settledTransmitsOf:batch], 2u, @"the ladder retried a request that got no reply");
+- (void)deliver:(TeakRequest*)request failure:(NSDictionary*)failure {
+  NSError* error = [failure[@"error"] isKindOfClass:[NSError class]] ? failure[@"error"] : nil;
+  [self deliver:request status:[failure[@"status"] integerValue] error:error];
 }
 
-#pragma mark - No-response failures
-
-- (void)testProfileRetriesAfterNoResponseFailures {
-  for (NSNumber* code in @[ @(NSURLErrorTimedOut), @(NSURLErrorNetworkConnectionLost) ]) {
-    TeakUserProfile* profile = [self makeProfile];
-    [self sendProfile:profile value:@"a" expectingTransmits:1];
-
-    [self deliver:profile status:0 error:[self urlError:code.integerValue]];
-
-    XCTAssertEqual([self waitForTransmits:2 of:profile timeout:4.0], 2u, @"no retry after error %@", code);
-    NSArray<TeakRequestSend*>* sends = [self transmitsFor:profile];
-    XCTAssertEqualObjects([self wireRequestIdOf:sends[0]], [self wireRequestIdOf:sends[1]]);
+// When each transmission of `request` went out, oldest first.
+- (NSArray<NSDate*>*)transmitDatesFor:(TeakRequest*)request {
+  @synchronized(retryTest_transmits) {
+    NSMutableArray<NSDate*>* dates = [NSMutableArray array];
+    [retryTest_transmits enumerateObjectsUsingBlock:^(TeakRequestSend* send, NSUInteger idx, BOOL* stop) {
+      if (send.request == request) [dates addObject:retryTest_transmitDates[idx]];
+    }];
+    return dates;
   }
 }
 
-- (void)testPlainRequestRetriesNoResponseOnceThenStops {
-  TeakRequest* request = [self makePlainRequest];
-  [request send];
-  XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
+// A request that got no HTTP reply, or a 5xx reply, is resent after each rung of the ladder in turn, with the
+// request_id it first went out with, and stops when the rungs run out.
+- (void)testNoReplyAndServerErrorClimbTheLadder {
+  NSArray<NSNumber*>* times = @[ @0.25, @0.4 ];
+  for (NSDictionary* failure in [self ladderFailures]) {
+    TeakUserProfile* profile = [self makeProfileWithSession:[self makeMockSessionWithLadder:times]];
+    [self sendProfile:profile value:@"a" expectingTransmits:1];
 
-  [self deliver:request status:0 error:[self urlError:NSURLErrorTimedOut]];
-  XCTAssertEqual([self waitForTransmits:2 of:request timeout:4.0], 2u);
+    for (NSUInteger rung = 0; rung < times.count; rung++) {
+      NSDate* failedAt = [NSDate date];
+      [self deliver:profile failure:failure];
+      XCTAssertEqual([self waitForTransmits:rung + 2 of:profile timeout:4.0], rung + 2, @"%@: no retry on rung %lu", failure[@"name"], (unsigned long)rung);
 
-  // Settle past the 1.5s retry delay: a retry the stop policy should have blocked would land here.
-  [self deliver:request status:0 error:[self urlError:NSURLErrorTimedOut]];
-  [self waitForTransmits:NSUIntegerMax of:request timeout:2.0];
-  XCTAssertEqual([self transmitsFor:request].count, 2u, @"retried past the cap");
+      // The ceiling is loose: a loaded machine runs a timer late, never early.
+      NSTimeInterval waited = [[self transmitDatesFor:profile].lastObject timeIntervalSinceDate:failedAt];
+      XCTAssertGreaterThanOrEqual(waited, times[rung].doubleValue, @"%@: rung %lu resent early", failure[@"name"], (unsigned long)rung);
+      XCTAssertLessThan(waited, 3.0, @"%@: rung %lu resent late", failure[@"name"], (unsigned long)rung);
+    }
+
+    [self deliver:profile failure:failure];
+    XCTAssertEqual([self settledTransmitsOf:profile], times.count + 1, @"%@: retried past the end of the ladder", failure[@"name"]);
+
+    NSString* requestId = [self wireRequestIdOf:[self transmitsFor:profile].firstObject];
+    for (TeakRequestSend* attempt in [self transmitsFor:profile]) {
+      XCTAssertEqualObjects([self wireRequestIdOf:attempt], requestId, @"%@: a resend carried a different request_id", failure[@"name"]);
+    }
+  }
 }
 
+// Without a ladder in the settings, a failed request isn't resent, whether it got a reply or not.
+- (void)testNoLadderMeansNoResend {
+  for (NSDictionary* failure in [self ladderFailures]) {
+    TeakRequest* request = [TeakRequest requestWithSession:[TeakSessionFixtures mockSessionWithEndpointConfigurations:@{}]
+                                               forEndpoint:@"/me/other"
+                                               withPayload:@{}
+                                                    method:TeakRequest_POST
+                                                  callback:nil];
+    [request send];
+    XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
+
+    [self deliver:request failure:failure];
+
+    XCTAssertEqual([self settledTransmitsOf:request], 1u, @"%@: resent with no ladder", failure[@"name"]);
+  }
+}
+
+// A reply with a status below 500 is an answer, not a failure to retry, ladder or not.
+- (void)testHttpErrorIsNotRetried {
+  TeakUserProfile* profile = [self makeProfile];
+  [self sendProfile:profile value:@"a" expectingTransmits:1];
+
+  [self deliver:profile status:404 error:nil];
+
+  XCTAssertEqual([self settledTransmitsOf:profile], 1u);
+}
+
+// Cancelling the task is not a failure to retry, ladder or not.
 - (void)testCancelledRequestIsNotRetried {
-  TeakRequest* request = [self makePlainRequest];
-  [request send];
-  XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
+  TeakUserProfile* profile = [self makeProfile];
+  [self sendProfile:profile value:@"a" expectingTransmits:1];
 
-  [self deliver:request status:0 error:[self urlError:NSURLErrorCancelled]];
+  [self deliver:profile status:0 error:[self urlError:NSURLErrorCancelled]];
 
-  [self waitForTransmits:NSUIntegerMax of:request timeout:2.0];
-  XCTAssertEqual([self transmitsFor:request].count, 1u, @"retried a cancelled request");
+  XCTAssertEqual([self settledTransmitsOf:profile], 1u, @"retried a cancelled request");
 }
 
 #pragma mark - TeakBatchedRequest (/me/events)
-
-- (void)testBatchedRequestRetriesAfterSocketError {
-  TeakBatchedRequest* batch = [self sendBatchedEvent];
-  XCTAssertEqual([self waitForTransmits:1 of:batch timeout:3.0], 1u, @"batch never transmitted");
-
-  [self deliver:batch status:0 error:[self socketError]];
-
-  XCTAssertEqual([self waitForTransmits:2 of:batch timeout:4.0], 2u, @"retry hit the batch's no-op -send instead of resending");
-}
 
 - (void)testBatchedRequestRetriesAfterServerError {
   TeakBatchedRequest* batch = [self sendBatchedEvent];

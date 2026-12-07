@@ -11,18 +11,6 @@
 #import "TeakKVOHelpers.h"
 
 #include <CommonCrypto/CommonHMAC.h>
-#include <sys/errno.h>
-
-// Delay before retrying a request that got no HTTP reply. Matches TeakLog.m's
-// TeakLogSender delayInSeconds, which retries the same underlying OS behavior
-// (a pooled socket closed while backgrounded) on its own NSURLSession — tune
-// both together.
-static const NSTimeInterval TeakRequestSocketErrorRetryDelay = 1.5;
-
-// How many times a request that got no HTTP reply gets retried. The stop
-// policy lives here so the call site doesn't need to know the limit —
-// raising it later is a one-line change.
-const NSUInteger TeakRequestMaxSocketRetries = 1;
 
 #define _(_id) TeakValueOrNSNull(_id)
 
@@ -282,26 +270,22 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
   return @"Configuration Error";
 }
 
-+ (BOOL)isRetryableSocketError:(NSError*)error {
-  if (error == nil) return NO;
-  if ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == ECONNABORTED) return YES;
-
-  NSError* underlying = error.userInfo[NSUnderlyingErrorKey];
-  if ([underlying isKindOfClass:[NSError class]] &&
-      [underlying.domain isEqualToString:NSPOSIXErrorDomain] && underlying.code == ECONNABORTED) {
-    return YES;
-  }
-
-  return NO;
-}
-
 + (BOOL)isNoResponseFailure:(NSHTTPURLResponse*)response error:(NSError*)error {
   if (response != nil || error == nil) return NO;
   return !([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled);
 }
 
-+ (BOOL)shouldRetryResponse:(NSHTTPURLResponse*)response error:(NSError*)error retryCount:(NSUInteger)retryCount {
-  return [TeakRequest isNoResponseFailure:response error:error] && retryCount < TeakRequestMaxSocketRetries;
+// The send's log fields plus how the attempt failed: the status of a reply, or the domain and
+// code of the error that stood in for one.
++ (NSDictionary*)retryLogDictionaryForSend:(TeakRequestSend*)send response:(NSHTTPURLResponse*)response error:(NSError*)error {
+  NSMutableDictionary* h = [NSMutableDictionary dictionaryWithDictionary:[send to_h]];
+  if (response != nil) {
+    h[@"status"] = @(response.statusCode);
+  } else if (error != nil) {
+    h[@"error_domain"] = error.domain;
+    h[@"error_code"] = @(error.code);
+  }
+  return h;
 }
 
 + (NSString*)generateRequestId {
@@ -524,35 +508,22 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
       BOOL finished = NO;
       teak_try {
-        BOOL isSocketError = [TeakRequest isRetryableSocketError:error];
         BOOL isNoResponse = [TeakRequest isNoResponseFailure:response error:error];
         // A reply to a send that was cancelled doesn't get a retry.
         BOOL isCancelled = send.cancelled;
 
-        if (!isCancelled && [TeakRequest shouldRetryResponse:response error:error retryCount:send.socketErrorRetries]) {
-          // A request that got no HTTP reply (the OS closed a pooled socket while
-          // the app was backgrounded, a timeout, a dropped connection) is retried
-          // once after a short delay with the same request id, so a server that
-          // dedupes on it can tell a resend from a new request. Checked ahead of
-          // the server-configured retry ladder below since it's a distinct failure
-          // class (transport, not HTTP) — a request with configured retry times
-          // still gets this one stacked on top.
-          send.socketErrorRetries++;
-          TeakLog_i(isSocketError ? @"request.retry.socket_error" : @"request.retry.no_response", [send to_h]);
-
-          dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, TeakRequestSocketErrorRetryDelay * NSEC_PER_SEC);
-          dispatch_after(delayTime, dispatch_get_main_queue(), ^{
-            if (!send.cancelled && ![self transmitSend:send]) [send finish];
-          });
-        } else if (!isCancelled && response.statusCode >= 500 && send.serverErrorRetries < [self.retry.times count]) {
-          // Only a 5xx reply climbs the server-configured ladder, as on Android.
-          // Retry with delay + jitter
+        if (!isCancelled && (isNoResponse || response.statusCode >= 500) && send.retries < [self.retry.times count]) {
+          // A request that got no HTTP reply (a timeout, a dropped connection, a pooled
+          // socket the OS closed while the app was backgrounded) or a 5xx reply climbs the
+          // server-configured ladder. A resend carries the same request id, so a server
+          // that dedupes on it can tell it from a new request. With no ladder configured
+          // the request isn't resent.
           float jitter = (drand48() * 2.0 - 1.0) * self.retry.jitter;
-          float delay = [self.retry.times[send.serverErrorRetries] floatValue] + jitter;
+          float delay = [self.retry.times[send.retries] floatValue] + jitter;
           if (delay < 0.0f) delay = 0.0f;
 
-          send.serverErrorRetries++;
-          TeakLog_i(@"request.retry.server_error", [send to_h]);
+          send.retries++;
+          TeakLog_i(@"request.retry", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
 
           dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC);
           dispatch_after(delayTime, dispatch_get_main_queue(), ^{
@@ -562,8 +533,9 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
           // No retry, so this is the send's last reply. Set first so a callback that raises
           // still finishes it.
           finished = YES;
-          if (!isCancelled && (isSocketError || isNoResponse)) {
-            TeakLog_e(isSocketError ? @"request.retry.socket_error.exhausted" : @"request.retry.no_response.exhausted", [send to_h]);
+          if (!isCancelled && (isNoResponse || response.statusCode >= 500)) {
+            // Nothing left to retry with, so this failure is dropped.
+            TeakLog_e(@"request.retry.exhausted", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
           }
 
           // Check to see if the response has a 'report_client_error' key

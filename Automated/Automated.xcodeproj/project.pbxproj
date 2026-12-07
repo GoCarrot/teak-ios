@@ -62,7 +62,6 @@
 		BF20EAD8B0CC8F23483B6FF0 /* Pods_AutomatedTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C9598B14D3B84355AFA2A5E3 /* Pods_AutomatedTests.framework */; };
 		C4FC8AA560BCA9293B0508AA /* DebugConfigurationTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 90808DE4E189C0B1BDF95023 /* DebugConfigurationTests.m */; };
 		C76E96065742D17D4D889766 /* TeakSceneHooksTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 7905ACBCC98FD0D555F8AF3D /* TeakSceneHooksTests.m */; };
-		CF22EC2983C75A4444F429C6 /* TeakRequestSocketErrorTests.m in Sources */ = {isa = PBXBuildFile; fileRef = DC251E1F09B0739648086440 /* TeakRequestSocketErrorTests.m */; };
 		DDD903E4475B291CE2D4DD1E /* TeakResolvedLinkClassificationTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 5B90C7BE82E8BE2920587249 /* TeakResolvedLinkClassificationTests.m */; };
 		DFA9DEAE31761F4EAF6CFF81 /* TeakOpenURLTests.m in Sources */ = {isa = PBXBuildFile; fileRef = 2BD43D30D0B972DD7B8B0BBD /* TeakOpenURLTests.m */; };
 		F05085BD353FDBF2763B09C7 /* LiveActivityTokenForwardingTests.m in Sources */ = {isa = PBXBuildFile; fileRef = AB391C763C6BB4A6052F1D21 /* LiveActivityTokenForwardingTests.m */; };
@@ -189,7 +188,6 @@
 		C2296F107A0E4B9D8C3E5F01 /* TeakStoreKit2Fixtures.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = TeakStoreKit2Fixtures.h; sourceTree = "<group>"; };
 		C93E5C5C2DBE62981455D4A7 /* TeakSessionLockingTests.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = TeakSessionLockingTests.m; sourceTree = "<group>"; };
 		C9598B14D3B84355AFA2A5E3 /* Pods_AutomatedTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_AutomatedTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
-		DC251E1F09B0739648086440 /* TeakRequestSocketErrorTests.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = TeakRequestSocketErrorTests.m; sourceTree = "<group>"; };
 		E3C947C03B892266BFC39FBA /* LiveActivityUpdateCancellationTests.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = LiveActivityUpdateCancellationTests.m; sourceTree = "<group>"; };
 		E7E527F46F5F6443F379CA7C /* TeakStoreKit2TransactionTests.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = TeakStoreKit2TransactionTests.m; sourceTree = "<group>"; };
 		EB6801CB2EE90121E8092CE8 /* libPods-Automated.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Automated.a"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -321,7 +319,6 @@
 				58D653263F1ED05593381DCD /* SKPaymentObserverTests.m */,
 				C93E5C5C2DBE62981455D4A7 /* TeakSessionLockingTests.m */,
 				5B90C7BE82E8BE2920587249 /* TeakResolvedLinkClassificationTests.m */,
-				DC251E1F09B0739648086440 /* TeakRequestSocketErrorTests.m */,
 				B165DB88E09CABE8CFB776BA /* TeakWaitForDeepLinkTests.m */,
 				A858CD24B4B5AADAD2CD7719 /* TeakUserProfileAttributeQueueTests.m */,
 				2F0B163A675BB4810C732B49 /* RaceTripwireTests.m */,
@@ -676,7 +673,6 @@
 				9094BF0120E894EDA3CA1D75 /* SKPaymentObserverTests.m in Sources */,
 				6FF622EDF0E531603BB01BE3 /* TeakSessionLockingTests.m in Sources */,
 				DDD903E4475B291CE2D4DD1E /* TeakResolvedLinkClassificationTests.m in Sources */,
-				CF22EC2983C75A4444F429C6 /* TeakRequestSocketErrorTests.m in Sources */,
 				5E6B9B4295CBD9D24A0CF31D /* TeakWaitForDeepLinkTests.m in Sources */,
 				137B2D87B7DFDBCC7B5DC85A /* TeakUserProfileAttributeQueueTests.m in Sources */,
 				01DF60A7FDB4617C18BBEAE2 /* RaceTripwireTests.m in Sources */,
