@@ -118,11 +118,10 @@ extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 // use atomic_fetch_add. reportDurationSent never participates in a read-modify-write of its own
 // prior value, so plain atomic load/store fully covers it.
 @property (nonatomic) atomic_bool reportDurationSent;
-// The background task holding the app awake for the pending /session_stop, or UIBackgroundTaskInvalid.
-// Begun when the session goes Expiring and ended once the report's request has completed, or the
-// report is canceled or sends nothing. Only read or written under reportDurationMutex: the expiration
-// handler runs on the main queue, the report on the background queue.
-@property (nonatomic) UIBackgroundTaskIdentifier backgroundUpdateTask;
+// Ends the background task holding the app awake for the pending /session_stop, or nil. Begun when
+// the session goes Expiring; the report ends it once its send is done, or a reset ends it first.
+// Only read or written under reportDurationMutex.
+@property (copy, nonatomic) dispatch_block_t endReportTask;
 // Same cross-thread reassignment race as countryCode above.
 @property (strong, atomic) NSString* serverSessionId;
 @property (nonatomic) atomic_int sessionVectorClock;
@@ -133,6 +132,37 @@ extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 @property (nonatomic) BOOL deviceConfigurationObserversDetached;
 
 @end
+
+// Begins a background task and returns the block that ends it. The block ends the task at most
+// once however often it's called, and iOS expiring the task calls it too.
+static dispatch_block_t TeakBeginBackgroundTask(NSString* name) {
+  NSObject* lock = [[NSObject alloc] init];
+  __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+  __block BOOL ended = NO;
+  dispatch_block_t end = ^{
+    UIBackgroundTaskIdentifier toEnd = UIBackgroundTaskInvalid;
+    @synchronized(lock) {
+      if (!ended) {
+        ended = YES;
+        toEnd = task;
+      }
+    }
+    if (toEnd != UIBackgroundTaskInvalid) {
+      [[UIApplication sharedApplication] endBackgroundTask:toEnd];
+    }
+  };
+  UIBackgroundTaskIdentifier begun = [[UIApplication sharedApplication] beginBackgroundTaskWithName:name expirationHandler:end];
+  BOOL endedBeforeStored;
+  @synchronized(lock) {
+    task = begun;
+    endedBeforeStored = ended;
+  }
+  // An end that ran before the id was stored had nothing to end, so end it here.
+  if (endedBeforeStored && begun != UIBackgroundTaskInvalid) {
+    [[UIApplication sharedApplication] endBackgroundTask:begun];
+  }
+  return end;
+}
 
 @implementation TeakSession
 
@@ -1020,15 +1050,13 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       self.heartbeat = nil;
       self.heartbeatQueue = nil;
 
-      // Send user profile out now. Single read: capture the profile that's live now rather than
-      // re-reading self.userProfile when the async block runs, which could be a different (or nil)
-      // value by then. No weakSelf/blockSelf needed — userProfile.session strongly retains this
-      // session (TeakRequest+Internal), so self can't be deallocated while userProfile is live.
+      // Send user profile out now, holding the app awake until that send is done: the app can
+      // suspend while the flush waits on operationQueue or is in flight. Whether an update is
+      // pending can only be read on operationQueue, so the task is begun for any profile and ends
+      // there when there's nothing to send.
       TeakUserProfile* userProfile = self.userProfile;
       if (userProfile != nil) {
-        dispatch_async([Teak operationQueue], ^{
-          [userProfile send];
-        });
+        [userProfile sendWithCompletionHandler:TeakBeginBackgroundTask(@"io.teak.sdk.profileFlush")];
       }
 
       // Reset duraation report and set it
@@ -1041,11 +1069,16 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
         });
         self.reportDurationBlock = reportDurationBlock;
         // The reset above ended any earlier report's task, so this is the only one open.
-        UIBackgroundTaskIdentifier reportTask = [self beginReportBackgroundTask];
+        dispatch_block_t endReportTask = TeakBeginBackgroundTask(@"io.teak.sdk.sessionStop");
+        @synchronized(self.reportDurationMutex) {
+          self.endReportTask = endReportTask;
+        }
         dispatch_async([Teak sessionReportQueue], ^{
-          // A canceled report's task was ended by the reset that canceled it.
-          if (!dispatch_block_testcancel(reportDurationBlock)) {
-            [self reportDurationHoldingTask:reportTask];
+          if (dispatch_block_testcancel(reportDurationBlock)) {
+            // The reset that canceled it has usually ended the task already; ending it twice is a no-op.
+            endReportTask();
+          } else {
+            [self reportDurationEndingTask:endReportTask];
           }
         });
       }
@@ -1056,11 +1089,10 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
 }
 
 // Sends /session_stop, the "if you don't hear back from me, this session ended now" report, unless
-// the pending report has been canceled or claimed in the meantime. `task` is the background task
-// begun when the session went Expiring. It stays open until the request completes, since the app can
-// suspend with the request still in flight once `-send` returns. When nothing went in flight it ends
-// here instead.
-- (void)reportDurationHoldingTask:(UIBackgroundTaskIdentifier)task {
+// the pending report has been canceled or claimed in the meantime. `endTask` ends the background task
+// begun when the session went Expiring. The send runs it once it's done, since the app can suspend
+// with the request still in flight once the send returns. With nothing to send it runs here.
+- (void)reportDurationEndingTask:(dispatch_block_t)endTask {
   // serverSessionId can be reassigned by the identify-reply callback on another queue at any
   // moment, so the nil-check and the later use below must see the same value — single-read it.
   NSString* serverSessionId = self.serverSessionId;
@@ -1076,18 +1108,13 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
                                                forEndpoint:@"/session_stop"
                                                withPayload:payload
                                                     method:TeakRequest_POST
-                                                  callback:^(NSDictionary* reply) {
-                                                    [self endReportBackgroundTask:task];
-                                                  }];
-
-    // The callback runs when the request is done, whether it succeeded, failed for good or was
-    // canceled. A request that isn't built, is blackholed, or whose send failed before reaching the
-    // network never calls it. A send is only handed to the network once it holds a task; without one
-    // there is nothing to wait for. A request that already finished has ended the task itself.
-    [request send];
-    if (request.currentSend.task != nil) return;
+                                                  callback:nil];
+    if (request != nil) {
+      [request sendWithCompletionHandler:endTask];
+      return;
+    }
   }
-  [self endReportBackgroundTask:task];
+  endTask();
 }
 
 // sessionVectorClock++ is a read-modify-write; the KVO observer's resume-path increment and the
@@ -1109,7 +1136,7 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
   return [self incrementSessionVectorClock];
 }
 
-// Called from -reportDurationHoldingTask:. Returns YES (and the post-increment vector clock) if the current
+// Called from -reportDurationEndingTask:. Returns YES (and the post-increment vector clock) if the current
 // reportDurationBlock hasn't been canceled, marking the report sent. This tests whatever
 // reportDurationBlock holds now — under a rapid Expiring re-transition that may be a newer token than
 // the one the caller checked. Read once into a strong local: it
@@ -1134,7 +1161,7 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
 // can't be claimed between reading reportDurationSent and canceling.
 - (BOOL)resetReportDurationBlock {
   BOOL lastReportDurationSent;
-  UIBackgroundTaskIdentifier task;
+  dispatch_block_t endReportTask;
   @synchronized(self.reportDurationMutex) {
     lastReportDurationSent = self.reportDurationSent;
     dispatch_block_t block = self.reportDurationBlock;
@@ -1143,48 +1170,12 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       self.reportDurationBlock = nil;
     }
     self.reportDurationSent = NO;
-    task = self.backgroundUpdateTask;
+    endReportTask = self.endReportTask;
+    self.endReportTask = nil;
   }
   // The report this reset cancels, or has already sent, has no use for its task.
-  [self endReportBackgroundTask:task];
+  if (endReportTask != nil) endReportTask();
   return lastReportDurationSent;
-}
-
-// Starts the background task for the report being scheduled and records it as the current one.
-// Returns the identifier so the report can end its own task. A task that's no longer the recorded one
-// has already been ended, so a stale identifier can't end a newer report's task. When iOS expires the
-// task the handler ends it whatever is recorded.
-- (UIBackgroundTaskIdentifier)beginReportBackgroundTask {
-  __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
-  task = [[UIApplication sharedApplication] beginBackgroundTaskWithName:@"io.teak.sdk.sessionStop"
-                                                      expirationHandler:^{
-                                                        @synchronized(self.reportDurationMutex) {
-                                                          if (task == self.backgroundUpdateTask) {
-                                                            self.backgroundUpdateTask = UIBackgroundTaskInvalid;
-                                                          }
-                                                        }
-                                                        [[UIApplication sharedApplication] endBackgroundTask:task];
-                                                      }];
-  @synchronized(self.reportDurationMutex) {
-    self.backgroundUpdateTask = task;
-  }
-  return task;
-}
-
-// Ends `task` if it's still the recorded one. Safe to call more than once, from any queue. The
-// expiration handler runs on the main queue and takes no lock but reportDurationMutex, which is only
-// ever held briefly and never across a UIKit call.
-- (void)endReportBackgroundTask:(UIBackgroundTaskIdentifier)task {
-  BOOL owned = NO;
-  @synchronized(self.reportDurationMutex) {
-    if (task != UIBackgroundTaskInvalid && task == self.backgroundUpdateTask) {
-      self.backgroundUpdateTask = UIBackgroundTaskInvalid;
-      owned = YES;
-    }
-  }
-  if (owned) {
-    [[UIApplication sharedApplication] endBackgroundTask:task];
-  }
 }
 
 - (void)dispatchUserDataEvent {

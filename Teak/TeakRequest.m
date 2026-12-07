@@ -131,6 +131,17 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 
 ///// TeakRequestSend impl
 
+@interface TeakRequestSend () {
+  // Run in order once the send is done. Guarded by @synchronized(self).
+  NSMutableArray<dispatch_block_t>* _completionHandlers;
+  // YES once the send is done: its last reply has been handled, it was cancelled, or it never
+  // reached the network. Guarded by @synchronized(self).
+  BOOL _finished;
+}
+// Marks the send done and runs its completion handlers.
+- (void)finish;
+@end
+
 @implementation TeakRequestSend
 
 - (instancetype)initWithRequest:(TeakRequest*)request {
@@ -168,6 +179,43 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
   }
   if (firstCancel) {
     TeakLog_i(@"request.send.cancelled", [self to_h]);
+  }
+  // A send cancelled while waiting to retry never gets another reply, so it's done now.
+  [self finish];
+}
+
+- (void)addCompletionHandler:(dispatch_block_t)completionHandler {
+  if (completionHandler == nil) return;
+  BOOL runNow = NO;
+  @synchronized(self) {
+    if (_finished) {
+      runNow = YES;
+    } else {
+      if (_completionHandlers == nil) _completionHandlers = [[NSMutableArray alloc] init];
+      [_completionHandlers addObject:[completionHandler copy]];
+    }
+  }
+  if (runNow) completionHandler();
+}
+
+- (NSArray<dispatch_block_t>*)takeCompletionHandlers {
+  @synchronized(self) {
+    NSArray<dispatch_block_t>* completionHandlers = _completionHandlers ?: @[];
+    _completionHandlers = nil;
+    return completionHandlers;
+  }
+}
+
+- (void)finish {
+  NSArray<dispatch_block_t>* completionHandlers;
+  @synchronized(self) {
+    _finished = YES;
+    completionHandlers = _completionHandlers;
+    _completionHandlers = nil;
+  }
+  // Outside the lock: a completion handler may call into UIKit or take other locks.
+  for (dispatch_block_t completionHandler in completionHandlers) {
+    completionHandler();
   }
 }
 
@@ -366,22 +414,48 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 }
 
 - (BOOL)send {
+  return [self sendWithCompletionHandler:nil];
+}
+
+- (BOOL)sendWithCompletionHandler:(dispatch_block_t)completionHandler {
+  return [self sendWithCompletionHandlers:completionHandler == nil ? @[] : @[ completionHandler ]];
+}
+
+- (BOOL)sendWithCompletionHandlers:(NSArray<dispatch_block_t>*)completionHandlers {
   if (self.blackhole) {
     TeakLog_i(@"request.blackholed", @{@"endpoint" : _(self.endpoint)});
+    for (dispatch_block_t completionHandler in completionHandlers) {
+      completionHandler();
+    }
     return NO;
   }
 
   BOOL transmitted = NO;
+  TeakRequestSend* send = nil;
   teak_try {
     // Each send is a new logical request: its own request_id, and its own copy of
     // the payload as it stands now.
-    TeakRequestSend* send = [[TeakRequestSend alloc] initWithRequest:self];
+    send = [[TeakRequestSend alloc] initWithRequest:self];
+    for (dispatch_block_t completionHandler in completionHandlers) {
+      [send addCompletionHandler:completionHandler];
+    }
     self.currentSend = send;
 
     teak_log_breadcrumb(@"request.send.constructed");
     transmitted = [self transmitSend:send];
   }
   teak_catch_report;
+
+  // Nothing is in flight, so no reply will finish it.
+  if (!transmitted) {
+    if (send != nil) {
+      [send finish];
+    } else {
+      for (dispatch_block_t completionHandler in completionHandlers) {
+        completionHandler();
+      }
+    }
+  }
   return transmitted;
 }
 
@@ -448,6 +522,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     }
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+      BOOL finished = NO;
       teak_try {
         BOOL isSocketError = [TeakRequest isRetryableSocketError:error];
         BOOL isNoResponse = [TeakRequest isNoResponseFailure:response error:error];
@@ -467,7 +542,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 
           dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, TeakRequestSocketErrorRetryDelay * NSEC_PER_SEC);
           dispatch_after(delayTime, dispatch_get_main_queue(), ^{
-            if (!send.cancelled) [self transmitSend:send];
+            if (!send.cancelled && ![self transmitSend:send]) [send finish];
           });
         } else if (!isCancelled && response.statusCode >= 500 && send.serverErrorRetries < [self.retry.times count]) {
           // Only a 5xx reply climbs the server-configured ladder, as on Android.
@@ -481,9 +556,12 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 
           dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC);
           dispatch_after(delayTime, dispatch_get_main_queue(), ^{
-            if (!send.cancelled) [self transmitSend:send];
+            if (!send.cancelled && ![self transmitSend:send]) [send finish];
           });
         } else {
+          // No retry, so this is the send's last reply. Set first so a callback that raises
+          // still finishes it.
+          finished = YES;
           if (!isCancelled && (isSocketError || isNoResponse)) {
             TeakLog_e(isSocketError ? @"request.retry.socket_error.exhausted" : @"request.retry.no_response.exhausted", [send to_h]);
           }
@@ -509,6 +587,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
         }
       }
       teak_catch_report;
+      if (finished) [send finish];
     });
   }
   teak_catch_report;

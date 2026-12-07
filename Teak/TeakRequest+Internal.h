@@ -26,6 +26,12 @@ extern const NSUInteger TeakRequestMaxSocketRetries;
 // Cancels the attempt in flight and stops any retry still waiting to fire. Cancelling the task
 // alone wouldn't reach those: a retry is a block on a timer, not a task.
 - (void)cancel;
+// Runs `completionHandler` once the send is done, or right away if it already is. Runs once per send
+// whatever ends it, unlike the request's callback, which only runs for a reply.
+- (void)addCompletionHandler:(nullable dispatch_block_t)completionHandler;
+// Removes and returns the completion handlers not yet run, in the order they were added, so a send that
+// replaces this one can run them instead.
+- (nonnull NSArray<dispatch_block_t>*)takeCompletionHandlers;
 - (nonnull NSDictionary*)to_h;
 @end
 
@@ -45,10 +51,18 @@ extern const NSUInteger TeakRequestMaxSocketRetries;
 
 @property (strong, nonatomic, readwrite) NSString* _Nonnull method;
 
+// -send, plus a completion handler that runs once the send is done: after its last reply, when it's
+// cancelled, or right away if nothing was handed to the network. A batch gates only in -send, so
+// don't call this on one.
+- (BOOL)sendWithCompletionHandler:(nullable dispatch_block_t)completionHandler;
+// -sendWithCompletionHandler: for several completion handlers, run in order. Skips the gate a subclass puts in
+// -sendWithCompletionHandler:, so call it on super from inside that gate.
+- (BOOL)sendWithCompletionHandlers:(nonnull NSArray<dispatch_block_t>*)completionHandlers;
+
 // Puts one send on the wire. -send builds a new send and transmits it; a retry transmits
 // the same send again without going back through -send, so the gates subclasses put in
-// -send (the profile's pending-update check, a batch's no-op) can't swallow it. Returns YES if
-// the send was handed to the network, as -send does.
+// -send or -sendWithCompletionHandler: (the profile's pending-update check, a batch's no-op) can't
+// swallow it. Returns YES if the send was handed to the network, as -send does.
 - (BOOL)transmitSend:(TeakRequestSend* _Nonnull)send;
 
 // The reply to one transmission of `send`: retries it, or hands the reply to the callback.
