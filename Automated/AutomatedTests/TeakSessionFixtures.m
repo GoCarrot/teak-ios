@@ -6,6 +6,7 @@
 #import "TeakAppConfiguration.h"
 #import "TeakDeviceConfiguration.h"
 #import "TeakRemoteConfiguration.h"
+#import "TeakRequest+Internal.h"
 #import "TeakSession.h"
 
 @import OCMockito;
@@ -104,6 +105,60 @@ static NSMutableSet<NSNumber*>* openTrackedTasks;
 + (NSUInteger)openTaskCount {
   @synchronized(openTrackedTasks) {
     return openTrackedTasks.count;
+  }
+}
+
+@end
+
+static NSMutableArray<TeakRequestSend*>* recordedTransmits;
+static BOOL recordedTransmitsReachNetwork;
+
+@interface TeakRequest (TeakTransmitRecorder)
+- (BOOL)transmitRecorder_transmitSend:(TeakRequestSend*)send;
+@end
+
+@implementation TeakRequest (TeakTransmitRecorder)
+- (BOOL)transmitRecorder_transmitSend:(TeakRequestSend*)send {
+  @synchronized(recordedTransmits) {
+    [recordedTransmits addObject:send];
+  }
+  if (!recordedTransmitsReachNetwork) return NO;
+  send.task = [[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:@"https://example.invalid"]];
+  return YES;
+}
+@end
+
+@implementation TeakTransmitRecorder
+
++ (void)swapMethods {
+  Class cls = [TeakRequest class];
+  method_exchangeImplementations(class_getInstanceMethod(cls, @selector(transmitSend:)),
+                                 class_getInstanceMethod(cls, @selector(transmitRecorder_transmitSend:)));
+}
+
++ (void)startRecording {
+  recordedTransmits = [NSMutableArray array];
+  recordedTransmitsReachNetwork = YES;
+  [self swapMethods];
+}
+
++ (void)stopRecording {
+  [self swapMethods];
+}
+
++ (void)setTransmitsReachNetwork:(BOOL)reachNetwork {
+  recordedTransmitsReachNetwork = reachNetwork;
+}
+
++ (NSUInteger)transmitCount {
+  @synchronized(recordedTransmits) {
+    return recordedTransmits.count;
+  }
+}
+
++ (TeakRequestSend*)lastTransmit {
+  @synchronized(recordedTransmits) {
+    return recordedTransmits.lastObject;
   }
 }
 

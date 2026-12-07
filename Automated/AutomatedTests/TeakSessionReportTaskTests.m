@@ -1,5 +1,4 @@
 #import <XCTest/XCTest.h>
-#import <objc/runtime.h>
 
 #import "TeakConfiguration.h"
 #import "TeakEvent.h"
@@ -23,29 +22,7 @@ extern TeakSession* currentSession;
 - (BOOL)resetReportDurationBlock;
 @end
 
-@interface TeakRequest (ReportTaskTesting)
-- (BOOL)reportTaskTest_transmitSend:(TeakRequestSend*)send;
-@end
-
-// Test-only swizzle. -transmitSend: records the send instead of hitting the network. Like the real
-// one it gives the send a task once it's handed to the network, unless a test says the transmit
-// failed first (the real one reports such a failure and returns). The request and
-// -response:payload:withError:forSend: are production code. TeakBackgroundTaskTracker tracks which
-// /session_stop tasks are open.
 static NSString* const SessionStopTaskName = @"io.teak.sdk.sessionStop";
-static NSMutableArray<TeakRequestSend*>* reportTaskTest_transmits;
-static BOOL reportTaskTest_transmitReachesNetwork;
-
-@implementation TeakRequest (ReportTaskTesting)
-- (BOOL)reportTaskTest_transmitSend:(TeakRequestSend*)send {
-  @synchronized(reportTaskTest_transmits) {
-    [reportTaskTest_transmits addObject:send];
-  }
-  if (!reportTaskTest_transmitReachesNetwork) return NO;
-  send.task = [[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:@"https://example.invalid"]];
-  return YES;
-}
-@end
 
 // /session_stop is sent from the background queue, and the app can suspend as soon as it goes to the
 // background. A background task has to hold it awake from the moment the session goes Expiring until
@@ -66,24 +43,16 @@ static BOOL reportTaskTest_transmitReachesNetwork;
   }
 }
 
-+ (void)swapTransmit {
-  Class cls = [TeakRequest class];
-  method_exchangeImplementations(class_getInstanceMethod(cls, @selector(transmitSend:)),
-                                 class_getInstanceMethod(cls, @selector(reportTaskTest_transmitSend:)));
-}
-
 - (void)setUp {
   [super setUp];
   currentSession = nil;
-  reportTaskTest_transmits = [NSMutableArray array];
-  reportTaskTest_transmitReachesNetwork = YES;
-  [TeakSessionReportTaskTests swapTransmit];
+  [TeakTransmitRecorder startRecording];
   [TeakBackgroundTaskTracker startTrackingTasksNamed:SessionStopTaskName];
 }
 
 - (void)tearDown {
   [TeakBackgroundTaskTracker stopTracking];
-  [TeakSessionReportTaskTests swapTransmit];
+  [TeakTransmitRecorder stopRecording];
   [Teak setSessionReportQueue:nil];
   [currentSession detachDeviceConfigurationObservers];
   if (currentSession != nil) [TeakEvent removeEventHandler:currentSession];
@@ -113,22 +82,6 @@ static BOOL reportTaskTest_transmitReachesNetwork;
                 });
 }
 
-- (NSUInteger)openTaskCount {
-  return [TeakBackgroundTaskTracker openTaskCount];
-}
-
-- (TeakRequestSend*)lastTransmit {
-  @synchronized(reportTaskTest_transmits) {
-    return reportTaskTest_transmits.lastObject;
-  }
-}
-
-- (NSUInteger)transmitCount {
-  @synchronized(reportTaskTest_transmits) {
-    return reportTaskTest_transmits.count;
-  }
-}
-
 #pragma mark - Queue
 
 // The global queues are singletons, so this is the default-QoS one and not the background or utility one.
@@ -148,12 +101,12 @@ static BOOL reportTaskTest_transmitReachesNetwork;
 
   [self releaseReportQueue:queue];
 
-  XCTAssertEqual([self transmitCount], 1u, @"/session_stop was not sent");
-  XCTAssertEqual([self openTaskCount], 1u, @"the task ended while /session_stop was still in flight");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 1u, @"/session_stop was not sent");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u, @"the task ended while /session_stop was still in flight");
 
-  TeakRequestSend* send = [self lastTransmit];
+  TeakRequestSend* send = [TeakTransmitRecorder lastTransmit];
   [send.request response:nil payload:@{} withError:nil forSend:send];
-  XCTAssertTrue(TeakTestWaitUntil(5.0, ^{ return (BOOL)([self openTaskCount] == 0); }),
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^{ return (BOOL)([TeakBackgroundTaskTracker openTaskCount] == 0); }),
                 @"the task was left open after /session_stop completed");
 }
 
@@ -163,13 +116,13 @@ static BOOL reportTaskTest_transmitReachesNetwork;
   dispatch_queue_t queue = nil;
   TeakSession* session = [self sessionWithHeldReportQueue:&queue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertEqual([self openTaskCount], 1u);
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u);
   session.serverSessionId = nil;
 
   [self releaseReportQueue:queue];
 
-  XCTAssertEqual([self transmitCount], 0u, @"/session_stop was sent with no server session id");
-  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open with nothing to send");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 0u, @"/session_stop was sent with no server session id");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 0u, @"the task was left open with nothing to send");
 }
 
 // Returning to the game cancels the pending report; its task must end then, not when the queue
@@ -178,13 +131,13 @@ static BOOL reportTaskTest_transmitReachesNetwork;
   dispatch_queue_t queue = nil;
   TeakSession* session = [self sessionWithHeldReportQueue:&queue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertEqual([self openTaskCount], 1u);
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u);
 
   XCTAssertFalse([session resetReportDurationBlock]);
-  XCTAssertEqual([self openTaskCount], 0u, @"canceling the report left its background task open");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 0u, @"canceling the report left its background task open");
 
   [self releaseReportQueue:queue];
-  XCTAssertEqual([self transmitCount], 0u, @"a canceled report was sent");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 0u, @"a canceled report was sent");
 }
 
 // Leaving the game twice schedules a second report while the first, canceled one still waits on the
@@ -197,12 +150,12 @@ static BOOL reportTaskTest_transmitReachesNetwork;
   // first report the same way coming back does.
   XCTAssertTrue([session setState:[TeakSession Configured]]);
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertEqual([self openTaskCount], 1u, @"the first report's task was left open, or the second wasn't begun");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u, @"the first report's task was left open, or the second wasn't begun");
 
   [self releaseReportQueue:queue];
 
-  XCTAssertEqual([self transmitCount], 1u, @"/session_stop was not sent exactly once");
-  XCTAssertEqual([self openTaskCount], 1u, @"the canceled report ended the next report's task");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 1u, @"/session_stop was not sent exactly once");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u, @"the canceled report ended the next report's task");
 }
 
 @end

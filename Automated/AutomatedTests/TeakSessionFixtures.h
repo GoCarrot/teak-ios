@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 
+@class TeakRequestSend;
 @class TeakSession;
 
 /// Builds the mocked session that tests of TeakRequest and its subclasses need: enough
@@ -28,6 +29,25 @@
 
 /// How many tracked tasks are open now.
 + (NSUInteger)openTaskCount;
+
+@end
+
+/// Records each send TeakRequest hands to -transmitSend: instead of hitting the network. Like the
+/// real one it gives the send a task once it's handed to the network, unless a test says the
+/// transmit fails first. Start it in setUp and stop it in tearDown.
+@interface TeakTransmitRecorder : NSObject
+
+/// Starts recording, with transmits reaching the network.
++ (void)startRecording;
+
++ (void)stopRecording;
+
+/// Whether later transmits reach the network. NO makes -transmitSend: return NO.
++ (void)setTransmitsReachNetwork:(BOOL)reachNetwork;
+
++ (NSUInteger)transmitCount;
+
++ (nullable TeakRequestSend*)lastTransmit;
 
 @end
 

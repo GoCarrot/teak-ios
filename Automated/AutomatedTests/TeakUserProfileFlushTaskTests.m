@@ -1,5 +1,4 @@
 #import <XCTest/XCTest.h>
-#import <objc/runtime.h>
 
 #import "TeakConfiguration.h"
 #import "TeakEvent.h"
@@ -27,27 +26,6 @@ static NSString* const ProfileFlushTaskName = @"io.teak.sdk.profileFlush";
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile;
 @end
 
-// Test-only swizzle. -transmitSend: records the send instead of hitting the network, and reports it
-// handed to the network unless a test says otherwise. TeakBackgroundTaskTracker tracks which
-// profile-flush tasks are open.
-static NSMutableArray<TeakRequestSend*>* flushTaskTest_transmits;
-static BOOL flushTaskTest_transmitReachesNetwork;
-
-@interface TeakRequest (ProfileFlushTaskTesting)
-- (BOOL)flushTaskTest_transmitSend:(TeakRequestSend*)send;
-@end
-
-@implementation TeakRequest (ProfileFlushTaskTesting)
-- (BOOL)flushTaskTest_transmitSend:(TeakRequestSend*)send {
-  @synchronized(flushTaskTest_transmits) {
-    [flushTaskTest_transmits addObject:send];
-  }
-  if (!flushTaskTest_transmitReachesNetwork) return NO;
-  send.task = [[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:@"https://example.invalid"]];
-  return YES;
-}
-@end
-
 // Going to the background flushes a pending player-profile update. The app can suspend while that
 // flush waits on operationQueue or is in flight, so a background task has to hold it awake until the
 // send is done. Tests hold operationQueue so nothing but the task is keeping the app awake.
@@ -67,24 +45,17 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   }
 }
 
-+ (void)swapTransmit {
-  method_exchangeImplementations(class_getInstanceMethod([TeakRequest class], @selector(transmitSend:)),
-                                 class_getInstanceMethod([TeakRequest class], @selector(flushTaskTest_transmitSend:)));
-}
-
 - (void)setUp {
   [super setUp];
   currentSession = nil;
-  flushTaskTest_transmits = [NSMutableArray array];
-  flushTaskTest_transmitReachesNetwork = YES;
-  [TeakUserProfileFlushTaskTests swapTransmit];
+  [TeakTransmitRecorder startRecording];
   [TeakBackgroundTaskTracker startTrackingTasksNamed:ProfileFlushTaskName];
 }
 
 - (void)tearDown {
   if (self.operationQueueHold != nil) [self releaseOperationQueue];
   [TeakBackgroundTaskTracker stopTracking];
-  [TeakUserProfileFlushTaskTests swapTransmit];
+  [TeakTransmitRecorder stopRecording];
   [self.configuredRemoteConfiguration setValue:self.savedEndpointConfigurations forKey:@"endpointConfigurations"];
   [currentSession detachDeviceConfigurationObservers];
   if (currentSession != nil) [TeakEvent removeEventHandler:currentSession];
@@ -126,7 +97,7 @@ static BOOL flushTaskTest_transmitReachesNetwork;
 - (void)flushOnExpiring:(TeakSession*)session {
   [self holdOperationQueue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertEqual([self openTaskCount], 1u, @"no background task was open while the flush waited on operationQueue");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u, @"no background task was open while the flush waited on operationQueue");
   [self releaseOperationQueue];
 }
 
@@ -145,22 +116,6 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   [self drainOperationQueue];
 }
 
-- (NSUInteger)openTaskCount {
-  return [TeakBackgroundTaskTracker openTaskCount];
-}
-
-- (NSUInteger)transmitCount {
-  @synchronized(flushTaskTest_transmits) {
-    return flushTaskTest_transmits.count;
-  }
-}
-
-- (TeakRequestSend*)lastTransmit {
-  @synchronized(flushTaskTest_transmits) {
-    return flushTaskTest_transmits.lastObject;
-  }
-}
-
 - (void)replyTo:(TeakRequestSend*)send {
   [send.request response:nil payload:@{} withError:nil forSend:send];
 }
@@ -174,7 +129,7 @@ static BOOL flushTaskTest_transmitReachesNetwork;
 
   [self flushOnExpiring:session];
 
-  TeakRequestSend* send = [self lastTransmit];
+  TeakRequestSend* send = [TeakTransmitRecorder lastTransmit];
   NSError* timedOut = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil];
   [send.request response:nil payload:@{} withError:timedOut forSend:send];
   TeakTestWaitUntil(5.0, ^{ return (BOOL)(send.socketErrorRetries > 0); });
@@ -183,7 +138,7 @@ static BOOL flushTaskTest_transmitReachesNetwork;
 }
 
 - (BOOL)waitForNoOpenTasks {
-  return TeakTestWaitUntil(5.0, ^{ return (BOOL)([self openTaskCount] == 0); });
+  return TeakTestWaitUntil(5.0, ^{ return (BOOL)([TeakBackgroundTaskTracker openTaskCount] == 0); });
 }
 
 #pragma mark - Tests
@@ -194,10 +149,10 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   [self setPendingUpdate:profile value:@"5"];
 
   [self flushOnExpiring:session];
-  XCTAssertEqual([self transmitCount], 1u, @"the pending update was not sent");
-  XCTAssertEqual([self openTaskCount], 1u, @"the task ended while the profile send was in flight");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 1u, @"the pending update was not sent");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u, @"the task ended while the profile send was in flight");
 
-  [self replyTo:[self lastTransmit]];
+  [self replyTo:[TeakTransmitRecorder lastTransmit]];
   XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the profile send completed");
 }
 
@@ -206,8 +161,8 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   [self profileForSession:session blackhole:NO];
 
   [self flushOnExpiring:session];
-  XCTAssertEqual([self transmitCount], 0u);
-  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open with nothing to send");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 0u);
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 0u, @"the task was left open with nothing to send");
 }
 
 // Every completion handler waiting on a send runs once that send is done, in the order they were added,
@@ -228,17 +183,17 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   [profile sendWithCompletionHandler:record(@"first")];
   [profile sendWithCompletionHandler:record(@"second")];
   [self drainOperationQueue];
-  XCTAssertEqual([self transmitCount], 1u, @"a send with nothing pending went out");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 1u, @"a send with nothing pending went out");
 
   [self setPendingUpdate:profile value:@"6"];
   [profile sendWithCompletionHandler:record(@"third")];
   [self drainOperationQueue];
-  XCTAssertEqual([self transmitCount], 2u);
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 2u);
   @synchronized(ran) {
     XCTAssertEqualObjects(ran, @[], @"a completion handler ran before its send was done");
   }
 
-  [self replyTo:[self lastTransmit]];
+  [self replyTo:[TeakTransmitRecorder lastTransmit]];
   TeakTestWaitUntil(5.0, ^{
     @synchronized(ran) {
       return (BOOL)(ran.count == 3);
@@ -253,19 +208,19 @@ static BOOL flushTaskTest_transmitReachesNetwork;
 // retry waits. Cancelling the send then means no reply will come.
 - (void)testTaskStaysOpenAcrossRetryWaitAndEndsOnCancel {
   TeakRequestSend* send = [self flushSendWaitingToRetry];
-  XCTAssertEqual([self openTaskCount], 1u, @"the task ended while the send waited to retry");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 1u, @"the task ended while the send waited to retry");
 
   [send cancel];
-  XCTAssertEqual([self openTaskCount], 0u, @"cancelling the send while it waited to retry left its task open");
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 0u, @"cancelling the send while it waited to retry left its task open");
 }
 
 // A retry that never reaches the network has nothing left to wait for.
 - (void)testRetryThatNeverReachesTheNetworkEndsTask {
   [self flushSendWaitingToRetry];
-  flushTaskTest_transmitReachesNetwork = NO;
+  [TeakTransmitRecorder setTransmitsReachNetwork:NO];
 
   XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the retry failed to send");
-  XCTAssertEqual([self transmitCount], 2u, @"the retry didn't run");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 2u, @"the retry didn't run");
 }
 
 - (void)testBlackholedSendEndsTask {
@@ -275,20 +230,20 @@ static BOOL flushTaskTest_transmitReachesNetwork;
 
   [self flushOnExpiring:session];
 
-  XCTAssertEqual([self transmitCount], 0u);
-  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open for a blackholed send");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 0u);
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 0u, @"the task was left open for a blackholed send");
 }
 
 - (void)testSendThatNeverReachesTheNetworkEndsTask {
   TeakSession* session = [TeakSession currentSession];
   TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
   [self setPendingUpdate:profile value:@"5"];
-  flushTaskTest_transmitReachesNetwork = NO;
+  [TeakTransmitRecorder setTransmitsReachNetwork:NO];
 
   [self flushOnExpiring:session];
 
-  XCTAssertEqual([self transmitCount], 1u);
-  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open for a send that never reached the network");
+  XCTAssertEqual([TeakTransmitRecorder transmitCount], 1u);
+  XCTAssertEqual([TeakBackgroundTaskTracker openTaskCount], 0u, @"the task was left open for a send that never reached the network");
 }
 
 @end
