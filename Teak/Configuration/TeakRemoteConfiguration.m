@@ -48,14 +48,6 @@ static const NSTimeInterval kDefaultRequestTimeoutInterval = 60.0;
             "batch" : {
               "time" : 5,
               "count" : 50
-            },
-            "retry" : {
-              "times" : [
-                10,
-                20,
-                30
-              ],
-              "jitter" : 6
             }
           },
           "/me/profile" : {

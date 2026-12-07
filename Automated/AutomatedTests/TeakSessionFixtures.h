@@ -9,7 +9,7 @@
 
 /// A mocked session whose remote configuration returns `endpointConfigurations`
 /// (hostname -> endpoint -> batch/retry settings), the same shape TeakRemoteConfiguration serves.
-/// Pass @{} for a request that sends immediately, doesn't batch and doesn't retry on a schedule.
+/// Pass @{} for a request that sends immediately, doesn't batch and retries on the default ladder.
 + (nonnull TeakSession*)mockSessionWithEndpointConfigurations:(nonnull NSDictionary*)endpointConfigurations;
 
 /// As above, with the remote configuration's request timeout (seconds) set.

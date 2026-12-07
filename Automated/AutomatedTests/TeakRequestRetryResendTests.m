@@ -533,20 +533,44 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
   }
 }
 
-// Without a ladder in the settings, a failed request isn't resent, whether it got a reply or not.
-- (void)testNoLadderMeansNoResend {
+// One sent request per kind of failure, each with that failure already delivered to it. Failing them
+// together means a test waits out the default ladder's first rung once, not once per failure.
+- (NSArray<TeakRequest*>*)failedRequestsWithEndpointConfigurations:(NSDictionary*)endpointConfigurations {
+  NSMutableArray<TeakRequest*>* requests = [NSMutableArray array];
   for (NSDictionary* failure in [self ladderFailures]) {
-    TeakRequest* request = [TeakRequest requestWithSession:[TeakSessionFixtures mockSessionWithEndpointConfigurations:@{}]
+    TeakRequest* request = [TeakRequest requestWithSession:[TeakSessionFixtures mockSessionWithEndpointConfigurations:endpointConfigurations]
                                                forEndpoint:@"/me/other"
                                                withPayload:@{}
                                                     method:TeakRequest_POST
                                                   callback:nil];
     [request send];
     XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
-
     [self deliver:request failure:failure];
+    [requests addObject:request];
+  }
+  return requests;
+}
 
-    XCTAssertEqual([self settledTransmitsOf:request], 1u, @"%@: resent with no ladder", failure[@"name"]);
+// An endpoint the settings give no ladder still has one.
+- (void)testNoServerLadderRetriesOnTheDefault {
+  for (TeakRequest* request in [self failedRequestsWithEndpointConfigurations:@{}]) {
+    XCTAssertEqualObjects(request.retry.times, (@[ @2, @10, @30 ]));
+    XCTAssertEqual(request.retry.jitter, 2.0f);
+    // The first rung is 2s +/- 2s.
+    XCTAssertEqual([self waitForTransmits:2 of:request timeout:6.0], 2u, @"not resent on the default ladder");
+  }
+}
+
+- (void)testServerCanTurnRetriesOff {
+  NSArray<TeakRequest*>* requests = [self failedRequestsWithEndpointConfigurations:@{
+    @"gocarrot.com" : @{@"/me/other" : @{@"retry" : @{@"times" : @[]}}}
+  }];
+
+  // Past the latest the default ladder's first rung could fire.
+  [self waitForTransmits:NSUIntegerMax of:requests.lastObject timeout:4.5];
+
+  for (TeakRequest* request in requests) {
+    XCTAssertEqual([self transmitsFor:request].count, 1u, @"resent though the settings turned retries off");
   }
 }
 

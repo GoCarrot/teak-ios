@@ -68,11 +68,13 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 @end
 
 @implementation TeakRetryConfiguration
+// The ladder for an endpoint the server's settings don't give one. Settings can turn retries off
+// for an endpoint with an empty `times`.
 - (TeakRetryConfiguration*)init {
   self = [super init];
   if (self) {
-    self.jitter = 0.0f;
-    self.times = @[];
+    self.jitter = 2.0f;
+    self.times = @[ @2, @10, @30 ];
   }
   return self;
 }
@@ -329,7 +331,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     self.hostname = hostname;
     self.session = session;
 
-    // Default configuration - Send imediately, no batching, no retry
+    // Default configuration - Send imediately, no batching, default retry ladder
     self.retry = [[TeakRetryConfiguration alloc] init];
     self.batch = [[TeakBatchConfiguration alloc] init];
     self.blackhole = NO;
@@ -515,9 +517,8 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
         if (!isCancelled && (isNoResponse || response.statusCode >= 500) && send.retries < [self.retry.times count]) {
           // A request that got no HTTP reply (a timeout, a dropped connection, a pooled
           // socket the OS closed while the app was backgrounded) or a 5xx reply climbs the
-          // server-configured ladder. A resend carries the same request id, so a server
-          // that dedupes on it can tell it from a new request. With no ladder configured
-          // the request isn't resent.
+          // retry ladder. A resend carries the same request id, so a server
+          // that dedupes on it can tell it from a new request.
           float jitter = (drand48() * 2.0 - 1.0) * self.retry.jitter;
           float delay = [self.retry.times[send.retries] floatValue] + jitter;
           if (delay < 0.0f) delay = 0.0f;
