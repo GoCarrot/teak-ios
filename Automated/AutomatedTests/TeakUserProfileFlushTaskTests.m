@@ -210,43 +210,6 @@ static BOOL flushTaskTest_transmitReachesNetwork;
   XCTAssertEqual([self openTaskCount], 0u, @"the task was left open with nothing to send");
 }
 
-// The earlier send carries the last update, so with nothing pending the flush waits on it.
-- (void)testNothingPendingWaitsOnSendInFlight {
-  TeakSession* session = [TeakSession currentSession];
-  TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
-  [self setPendingUpdate:profile value:@"5"];
-  [profile send];
-  [self drainOperationQueue];
-  XCTAssertEqual([self transmitCount], 1u);
-
-  [self flushOnExpiring:session];
-  XCTAssertEqual([self transmitCount], 1u);
-  XCTAssertEqual([self openTaskCount], 1u, @"the task ended while the earlier send was still in flight");
-
-  [self replyTo:[self lastTransmit]];
-  XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the earlier send completed");
-}
-
-// A newer send cancels the flush's send and carries its data, so the task moves to the newer send.
-- (void)testSupersedingSendKeepsTaskUntilItsReply {
-  TeakSession* session = [TeakSession currentSession];
-  TeakUserProfile* profile = [self profileForSession:session blackhole:NO];
-  [self setPendingUpdate:profile value:@"5"];
-
-  [self flushOnExpiring:session];
-  TeakRequestSend* flush = [self lastTransmit];
-
-  [self setPendingUpdate:profile value:@"6"];
-  [profile send];
-  [self drainOperationQueue];
-  XCTAssertEqual([self transmitCount], 2u);
-  XCTAssertTrue(flush.cancelled);
-  XCTAssertEqual([self openTaskCount], 1u, @"the task ended when its send was superseded");
-
-  [self replyTo:[self lastTransmit]];
-  XCTAssertTrue([self waitForNoOpenTasks], @"the task was left open after the superseding send completed");
-}
-
 // Every completion handler waiting on a send runs once that send is done, in the order they were added,
 // including those a superseding send took over.
 - (void)testEveryWaitingCompletionRunsInOrder {

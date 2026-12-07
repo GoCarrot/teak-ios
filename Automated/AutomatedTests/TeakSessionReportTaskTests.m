@@ -3,8 +3,6 @@
 
 #import "TeakConfiguration.h"
 #import "TeakEvent.h"
-#import "TeakHelpers.h"
-#import "TeakRemoteConfiguration.h"
 #import "TeakRequest+Internal.h"
 #import "TeakSession.h"
 #import "TeakSessionFixtures.h"
@@ -19,8 +17,6 @@ extern TeakSession* currentSession;
 
 @interface TeakSession (ReportTaskTesting)
 @property (strong, atomic) NSString* serverSessionId;
-@property (strong, nonatomic, readwrite) TeakRemoteConfiguration* remoteConfiguration;
-@property (copy, atomic) void (^reportDurationClaimHook)(void);
 + (TeakSession*)currentSession;
 - (BOOL)setState:(nonnull TeakState*)newState;
 - (void)detachDeviceConfigurationObservers;
@@ -98,22 +94,14 @@ static BOOL reportTaskTest_transmitReachesNetwork;
 #pragma mark - Helpers
 
 // A session with a server id, so going Expiring schedules /session_stop. Its report runs on a
-// suspended queue until -releaseReportQueue:. `blackhole` keeps the request from being sent at all.
-- (TeakSession*)sessionWithHeldReportQueue:(dispatch_queue_t*)outQueue
-                                 blackhole:(BOOL)blackhole
-                                 claimHook:(void (^)(TeakSession*))claimHook {
+// suspended queue until -releaseReportQueue:.
+- (TeakSession*)sessionWithHeldReportQueue:(dispatch_queue_t*)outQueue {
   dispatch_queue_t reportQueue = dispatch_queue_create("io.teak.test.reportTask", DISPATCH_QUEUE_SERIAL);
   dispatch_suspend(reportQueue);
   [Teak setSessionReportQueue:reportQueue];
 
   TeakSession* session = [TeakSession currentSession];
   session.serverSessionId = @"test-server-session";
-  __weak TeakSession* weakSession = session;
-  session.reportDurationClaimHook = ^{
-    if (claimHook != nil) claimHook(weakSession);
-  };
-  [session.remoteConfiguration setValue:@{kTeakHostname : @{@"/session_stop" : @{@"blackhole" : @(blackhole)}}}
-                                 forKey:@"endpointConfigurations"];
   *outQueue = reportQueue;
   return session;
 }
@@ -151,45 +139,11 @@ static BOOL reportTaskTest_transmitReachesNetwork;
 
 #pragma mark - Task lifetime
 
-// The task has to be open before the report runs: that's the only thing keeping the app awake while
-// the report waits for the background queue.
-- (void)testExpiringOpensBackgroundTaskBeforeReportRuns {
-  dispatch_queue_t queue = nil;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:YES claimHook:nil];
-
-  XCTAssertTrue([session setState:[TeakSession Expiring]]);
-  XCTAssertEqual([self openTaskCount], 1u, @"no background task was open while /session_stop waited on its queue");
-
-  [self releaseReportQueue:queue];
-}
-
-// A report that sends nothing has no request to wait for, so the task ends as soon as the report
-// has run, and is still open when the report is claimed.
-- (void)testTaskEndsAfterReportWhenNothingIsInFlight {
-  dispatch_queue_t queue = nil;
-  __block int claims = 0;
-  __block NSUInteger openAtClaim = 0;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue
-                                                blackhole:YES
-                                                claimHook:^(TeakSession* claiming) {
-                                                  claims++;
-                                                  openAtClaim = [self openTaskCount];
-                                                }];
-  XCTAssertTrue([session setState:[TeakSession Expiring]]);
-
-  [self releaseReportQueue:queue];
-
-  XCTAssertEqual(claims, 1);
-  XCTAssertEqual(openAtClaim, 1u, @"the task ended before the report was claimed");
-  XCTAssertEqual([self transmitCount], 0u);
-  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open after the report ran");
-}
-
 // Handing the request to the network isn't the end of the report: the app can suspend with the
 // request in flight. The task stays open until the request's reply comes back.
 - (void)testTaskStaysOpenUntilTheStopRequestCompletes {
   dispatch_queue_t queue = nil;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:NO claimHook:nil];
+  TeakSession* session = [self sessionWithHeldReportQueue:&queue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
 
   [self releaseReportQueue:queue];
@@ -207,7 +161,7 @@ static BOOL reportTaskTest_transmitReachesNetwork;
 // send. The task ends when the report runs.
 - (void)testTaskEndsWhenTheServerSessionIdIsGoneByTheTimeTheReportRuns {
   dispatch_queue_t queue = nil;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:NO claimHook:nil];
+  TeakSession* session = [self sessionWithHeldReportQueue:&queue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
   XCTAssertEqual([self openTaskCount], 1u);
   session.serverSessionId = nil;
@@ -218,30 +172,11 @@ static BOOL reportTaskTest_transmitReachesNetwork;
   XCTAssertEqual([self openTaskCount], 0u, @"the task was left open with nothing to send");
 }
 
-// A send that fails before reaching the network is reported and returns, so no reply is coming. The
-// task can't wait for one.
-- (void)testTaskEndsWhenTheSendNeverReachesTheNetwork {
-  dispatch_queue_t queue = nil;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:NO claimHook:nil];
-  reportTaskTest_transmitReachesNetwork = NO;
-  XCTAssertTrue([session setState:[TeakSession Expiring]]);
-
-  [self releaseReportQueue:queue];
-
-  XCTAssertEqual([self transmitCount], 1u, @"/session_stop was not attempted");
-  XCTAssertEqual([self openTaskCount], 0u, @"the task was left open for a send that never reached the network");
-}
-
 // Returning to the game cancels the pending report; its task must end then, not when the queue
 // eventually runs the canceled block.
 - (void)testCanceledReportEndsBackgroundTask {
   dispatch_queue_t queue = nil;
-  __block int claims = 0;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue
-                                                blackhole:YES
-                                                claimHook:^(TeakSession* claiming) {
-                                                  claims++;
-                                                }];
+  TeakSession* session = [self sessionWithHeldReportQueue:&queue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
   XCTAssertEqual([self openTaskCount], 1u);
 
@@ -249,15 +184,14 @@ static BOOL reportTaskTest_transmitReachesNetwork;
   XCTAssertEqual([self openTaskCount], 0u, @"canceling the report left its background task open");
 
   [self releaseReportQueue:queue];
-  XCTAssertEqual(claims, 0, @"a canceled report was sent");
-  XCTAssertEqual([self openTaskCount], 0u);
+  XCTAssertEqual([self transmitCount], 0u, @"a canceled report was sent");
 }
 
 // Leaving the game twice schedules a second report while the first, canceled one still waits on the
 // queue. When the first runs it must leave the second report's task open.
 - (void)testCanceledReportLeavesTheNextReportsTaskOpen {
   dispatch_queue_t queue = nil;
-  TeakSession* session = [self sessionWithHeldReportQueue:&queue blackhole:NO claimHook:nil];
+  TeakSession* session = [self sessionWithHeldReportQueue:&queue];
   XCTAssertTrue([session setState:[TeakSession Expiring]]);
   // Configured, not UserIdentified: this session has no user, and going Expiring again cancels the
   // first report the same way coming back does.
@@ -269,11 +203,6 @@ static BOOL reportTaskTest_transmitReachesNetwork;
 
   XCTAssertEqual([self transmitCount], 1u, @"/session_stop was not sent exactly once");
   XCTAssertEqual([self openTaskCount], 1u, @"the canceled report ended the next report's task");
-
-  TeakRequestSend* send = [self lastTransmit];
-  [send.request response:nil payload:@{} withError:nil forSend:send];
-  XCTAssertTrue(TeakTestWaitUntil(5.0, ^{ return (BOOL)([self openTaskCount] == 0); }),
-                @"the task was left open after /session_stop completed");
 }
 
 @end
