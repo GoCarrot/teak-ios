@@ -585,7 +585,7 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
 
   double copiedValue = value;
   NSString* copiedKey = [key copy];
-  [TeakSession whenUserIdIsReadyRun:^(TeakSession* _Nonnull session) {
+  [TeakSession whenUserIdIsOrWasReadyRunInline:^(TeakSession* _Nonnull session) {
     [session.userProfile setNumericAttribute:copiedValue forKey:copiedKey];
   }];
 }
@@ -595,7 +595,7 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
 
   NSString* copiedValue = [value copy];
   NSString* copiedKey = [key copy];
-  [TeakSession whenUserIdIsReadyRun:^(TeakSession* _Nonnull session) {
+  [TeakSession whenUserIdIsOrWasReadyRunInline:^(TeakSession* _Nonnull session) {
     [session.userProfile setStringAttribute:copiedValue forKey:copiedKey];
   }];
 }

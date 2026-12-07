@@ -63,8 +63,23 @@
 
       dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, self.batch.time * NSEC_PER_SEC);
       dispatch_after(delayTime, [Teak operationQueue], self.scheduledBlock);
+
+      // A change made once the session is ending can't count on the app staying awake for the batch
+      // timer, so send it now. The send goes to the back of operationQueue, so changes already
+      // waiting there go out with it.
+      TeakState* sessionState = self.session.currentState;
+      if (sessionState == [TeakSession Expiring] || sessionState == [TeakSession Expired]) {
+        [self sendHoldingBackgroundTask];
+      }
     }
   });
+}
+
+// The app can suspend while the send waits on operationQueue or is in flight. Whether an update is
+// pending can only be read on operationQueue, so the task is begun either way and ends there when
+// there's nothing to send.
+- (void)sendHoldingBackgroundTask {
+  [self sendWithCompletionHandler:TeakBeginBackgroundTask(@"io.teak.sdk.profileFlush")];
 }
 
 // Starts a send only when an attribute change is pending. The send happens on the operation queue,

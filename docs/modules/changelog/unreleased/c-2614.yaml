@@ -1,0 +1,2 @@
+bug:
+  - "Fixed player properties set as the game goes to the background sometimes missing the profile update sent then, or waiting until the game returned to the foreground and being lost if the app was closed first."

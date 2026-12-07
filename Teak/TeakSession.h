@@ -17,6 +17,9 @@ extern NSString* _Nonnull const TeakAvailable;
 
 typedef void (^UserIdReadyBlock)(TeakSession* _Nonnull);
 
+// Begins a background task and returns the block that ends it, safe to call more than once.
+extern dispatch_block_t _Nonnull TeakBeginBackgroundTask(NSString* _Nonnull name);
+
 @interface TeakSession : NSObject <TeakEventHandler>
 @property (strong, nonatomic, readonly) TeakAppConfiguration* _Nonnull appConfiguration;
 @property (strong, nonatomic, readonly) TeakDeviceConfiguration* _Nonnull deviceConfiguration;
@@ -45,6 +48,11 @@ DeclareTeakState(Expired);
 
 + (void)whenUserIdIsReadyRun:(nonnull UserIdReadyBlock)block;
 + (void)whenUserIdIsOrWasReadyRun:(nonnull UserIdReadyBlock)block;
+// Like +whenUserIdIsOrWasReadyRun:, but runs the block under currentSessionMutex instead of on a
+// global queue: on the calling thread, before returning, when it doesn't have to wait. Work the block
+// queues is therefore queued ahead of anything the caller does next. Blocks run in the order they
+// were added. A block must only hand its work to another queue.
++ (void)whenUserIdIsOrWasReadyRunInline:(nonnull UserIdReadyBlock)block;
 
 + (void)didLaunchWithData:(nonnull TeakLaunchDataOperation*)launchData;
 @end
