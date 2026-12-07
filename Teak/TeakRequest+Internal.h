@@ -1,8 +1,5 @@
 #import "TeakRequest.h"
 
-// Stop policy for no-response retries — see shouldRetryResponse:error:retryCount:.
-extern const NSUInteger TeakRequestMaxSocketRetries;
-
 // One logical send of a request, frozen when -send runs. A retry resends this, so it goes out
 // with the same request_id and bytes however the request has changed since.
 @interface TeakRequestSend : NSObject
@@ -14,8 +11,7 @@ extern const NSUInteger TeakRequestMaxSocketRetries;
 @property (strong, nonatomic, readonly) NSURLRequest* _Nonnull urlRequest;
 @property (strong, nonatomic) NSDate* _Nullable sendDate;
 // A retry is scheduled only from the reply to the attempt before it, so attempts never overlap.
-@property (nonatomic) NSUInteger socketErrorRetries;
-@property (nonatomic) NSUInteger serverErrorRetries;
+@property (nonatomic) NSUInteger retries;
 // Set by -cancel. A cancelled send is never transmitted again, so a retry still waiting to fire
 // is a no-op, and a reply to it is not retried.
 @property (atomic, readonly) BOOL cancelled;
@@ -85,22 +81,10 @@ extern const NSUInteger TeakRequestMaxSocketRetries;
 // integration checker's error dictionary.
 + (NSString* _Nonnull)titleForClientError:(NSDictionary* _Nullable)clientError;
 
-// Returns YES when `error` is the OS-closed-socket transport failure
-// (ECONNABORTED) that occurs when a pooled connection is reused after the
-// app returns from background and the OS has torn down the underlying
-// socket without reopening it. Checks both the top-level domain/code and,
-// for robustness against API surfaces that nest it, NSUnderlyingErrorKey.
-+ (BOOL)isRetryableSocketError:(NSError* _Nullable)error;
-
 // YES when the request failed without an HTTP reply (timeout, dropped connection,
 // OS-closed socket), other than a cancellation.
 + (BOOL)isNoResponseFailure:(NSHTTPURLResponse* _Nullable)response error:(NSError* _Nullable)error;
 
 // A fresh id for one logical send, sent as request_id.
 + (NSString* _Nonnull)generateRequestId;
-
-// YES when a failed attempt should be retried: it got no HTTP reply (see
-// isNoResponseFailure:error:) and `retryCount` hasn't reached the stop policy
-// (TeakRequestMaxSocketRetries) yet. A resend carries the same request_id.
-+ (BOOL)shouldRetryResponse:(NSHTTPURLResponse* _Nullable)response error:(NSError* _Nullable)error retryCount:(NSUInteger)retryCount;
 @end

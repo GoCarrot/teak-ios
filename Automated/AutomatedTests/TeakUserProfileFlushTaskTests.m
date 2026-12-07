@@ -109,11 +109,11 @@ static const int GlobalQueueBlockers = 128;
 #pragma mark - Helpers
 
 // A session whose profile has one attribute. The batch timer is long, so a change stays pending
-// until something sends it.
+// until something sends it. A failed send retries once, after 1.5 seconds.
 - (TeakUserProfile*)profileForSession:(TeakSession*)session blackhole:(BOOL)blackhole {
   self.configuredRemoteConfiguration = session.remoteConfiguration;
   self.savedEndpointConfigurations = session.remoteConfiguration.endpointConfigurations;
-  [session.remoteConfiguration setValue:@{kTeakHostname : @{@"/me/profile" : @{@"blackhole" : @(blackhole)}}}
+  [session.remoteConfiguration setValue:@{kTeakHostname : @{@"/me/profile" : @{@"blackhole" : @(blackhole), @"retry" : @{@"times" : @[ @1.5 ], @"jitter" : @0}}}}
                                  forKey:@"endpointConfigurations"];
   [session userProfileReceived:@{
     @"string_attributes" : @{@"level" : [NSNull null]},
@@ -258,8 +258,8 @@ static const int GlobalQueueBlockers = 128;
   TeakRequestSend* send = [TeakTransmitRecorder lastTransmit];
   NSError* timedOut = [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil];
   [send.request response:nil payload:@{} withError:timedOut forSend:send];
-  TeakTestWaitUntil(5.0, ^{ return (BOOL)(send.socketErrorRetries > 0); });
-  XCTAssertEqual(send.socketErrorRetries, 1u, @"the failed attempt wasn't scheduled for a retry");
+  TeakTestWaitUntil(5.0, ^{ return (BOOL)(send.retries > 0); });
+  XCTAssertEqual(send.retries, 1u, @"the failed attempt wasn't scheduled for a retry");
   return send;
 }
 

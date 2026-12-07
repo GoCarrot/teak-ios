@@ -1,0 +1,2 @@
+enhancement:
+  - "A request that gets no reply (a timeout, a dropped connection) or a server error is now retried after about 2, 10 and 30 seconds, instead of being resent once after a fixed 1.5 seconds when there was no reply."
