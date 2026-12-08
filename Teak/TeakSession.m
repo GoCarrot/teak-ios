@@ -465,13 +465,22 @@ DefineTeakState(Expired, (@[]));
                                                     if (reply[@"deep_link"]) {
                                                       NSString* deepLink = reply[@"deep_link"];
                                                       NSURL* url = [NSURL URLWithString:deepLink];
-                                                      TeakLaunchDataOperation* launchDataOperation = blockSelf.launchDataOperation;
-                                                      if (url && launchDataOperation != nil) {
-                                                        NSString* payloadLaunchLink = payload[@"launch_link"];
-                                                        NSURL* launchLink = payloadLaunchLink == nil || payloadLaunchLink == ((NSString*)[NSNull null]) ? nil : [NSURL URLWithString:payloadLaunchLink];
-                                                        blockSelf.launchDataOperation = [launchDataOperation updateDeepLink:url withLaunchLink:launchLink];
+                                                      TeakLaunchData* dispatched = nil;
+                                                      TeakLaunchData* updated = nil;
+                                                      // The lock the launch is dispatched under, so it's either dispatched with
+                                                      // this link or already gone without it.
+                                                      @synchronized(blockSelf) {
+                                                        TeakLaunchDataOperation* launchDataOperation = blockSelf.launchDataOperation;
+                                                        if (url && launchDataOperation != nil) {
+                                                          NSString* payloadLaunchLink = payload[@"launch_link"];
+                                                          NSURL* launchLink = payloadLaunchLink == nil || payloadLaunchLink == ((NSString*)[NSNull null]) ? nil : [NSURL URLWithString:payloadLaunchLink];
+                                                          if (blockSelf.launchAttributionProcessed) dispatched = launchDataOperation.result;
+                                                          blockSelf.launchDataOperation = [launchDataOperation updateDeepLink:url withLaunchLink:launchLink];
+                                                          updated = blockSelf.launchDataOperation.result;
+                                                        }
                                                       }
                                                       TeakLog_i(@"deep_link.processed", deepLink);
+                                                      if (dispatched != nil) [blockSelf dispatchLateLaunchData:updated after:dispatched];
                                                     }
 
                                                     // Additional data
@@ -722,6 +731,31 @@ DefineTeakState(Expired, (@[]));
     [[NSNotificationCenter defaultCenter] postNotificationName:TeakPostLaunchSummary
                                                         object:session
                                                       userInfo:[launchData to_h]];
+  }];
+}
+
+// A retried identify can bring a deep link after the launch was dispatched. It's followed if the launch
+// had none to follow, with the reward and notification that come with it if the launch had no
+// attribution, so nothing is claimed twice. The post-launch summary isn't repeated.
+- (void)dispatchLateLaunchData:(nonnull TeakLaunchData*)launchData after:(nonnull TeakLaunchData*)dispatched {
+  BOOL wasAttributed = [dispatched isKindOfClass:[TeakAttributedLaunchData class]];
+  // The links +checkLaunchDataForDeepLinkAndDispatchEvents: follows.
+  BOOL followedLink = wasAttributed ? ((TeakAttributedLaunchData*)dispatched).deepLink != nil : TeakLink_WillHandleDeepLink(dispatched.launchUrl);
+  if (followedLink) {
+    TeakLog_i(@"deep_link.dropped_late", @{});
+    return;
+  }
+
+  [TeakSession whenUserIdIsReadyRun:^(TeakSession* session) {
+    // A newer launch has replaced this one.
+    if (session != self) return;
+
+    if (!wasAttributed && [launchData isKindOfClass:[TeakAttributedLaunchData class]]) {
+      TeakAttributedLaunchData* attributedLaunchData = (TeakAttributedLaunchData*)launchData;
+      [TeakSession checkLaunchDataForRewardAndDispatchEvents:attributedLaunchData];
+      [TeakSession checkLaunchDataForNotificationAndDispatchEvents:attributedLaunchData];
+    }
+    [TeakSession checkLaunchDataForDeepLinkAndDispatchEvents:launchData];
   }];
 }
 
