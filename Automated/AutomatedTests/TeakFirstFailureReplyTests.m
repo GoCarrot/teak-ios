@@ -30,6 +30,7 @@ extern Teak* _teakSharedInstance;
 @interface TeakSession (FirstFailureTesting)
 @property (strong, atomic) TeakLaunchDataOperation* launchDataOperation;
 + (TeakSession*)currentSession;
++ (void)setUserId:(nonnull NSString*)userId andEmail:(nullable NSString*)email andFacebookId:(nullable NSString*)facebookId;
 - (BOOL)setState:(nonnull TeakState*)newState;
 - (void)detachDeviceConfigurationObservers;
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile;
@@ -286,7 +287,7 @@ extern Teak* _teakSharedInstance;
   NSString* endpoint = [NSString stringWithFormat:@"/games/%@/users.json", session.appConfiguration.appId];
   [session.remoteConfiguration setValue:[self configurationFor:endpoint ladder:@[ @0 ]] forKey:@"endpointConfigurations"];
   XCTAssertTrue([session setState:[TeakSession Configured]]);
-  [session setValue:@"test-player" forKey:@"userId"];
+  if (session.userId == nil) [session setValue:@"test-player" forKey:@"userId"];
   [session sendUserIdentifier];
   return [TeakTransmitRecorder lastTransmit];
 }
@@ -355,6 +356,27 @@ extern Teak* _teakSharedInstance;
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
     return [session.userProfile.stringAttributes[@"level"] isEqual:@"5"];
   }), @"the property was dropped");
+}
+
+- (void)testAPropertyWaitingForOnePlayersProfileDoesNotReachTheNext {
+  TeakSession* session = [TeakSession currentSession];
+  TeakRequestSend* identify = [self identifyInFlightFor:session];
+  [self fail:identify];
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
+    return session.currentState == [TeakSession UserIdentified];
+  }));
+  [[[Teak alloc] init] setStringAttribute:@"5" forKey:@"level"];
+
+  [TeakSession setUserId:@"other-player" andEmail:nil andFacebookId:nil];
+  TeakSession* next = [TeakSession currentSession];
+  XCTAssertNotEqual(next, session);
+  [self reply:[self identifyInFlightFor:next] status:200 payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}];
+
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
+    return next.currentState == [TeakSession UserIdentified];
+  }));
+  [self spin];
+  XCTAssertEqualObjects(next.userProfile.stringAttributes[@"level"], [NSNull null]);
 }
 
 - (void)testAFailedIdentifyKeepsTheProfileAlreadyLoaded {

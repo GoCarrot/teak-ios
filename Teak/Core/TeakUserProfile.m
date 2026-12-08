@@ -12,10 +12,6 @@
 // Lets the server tell which of two overlapping sends is newer: 1 for the first payload, +1 for each
 // after. A retry resends the frozen send, so it keeps its number. Only touched on operationQueue.
 @property (nonatomic) NSUInteger profileSeq;
-// Writes made while no identify reply had loaded the profile, for the profile one does load. Only
-// touched on operationQueue.
-@property (strong, nonatomic) NSMutableDictionary* heldStringAttributes;
-@property (strong, nonatomic) NSMutableDictionary* heldNumberAttributes;
 @end
 
 @implementation TeakUserProfile
@@ -26,82 +22,56 @@
     self.stringAttributes = [dictionary[@"string_attributes"] mutableCopy];
     self.numberAttributes = [dictionary[@"number_attributes"] mutableCopy];
     self.context = [dictionary[@"context"] copy];
-    self.heldStringAttributes = [[NSMutableDictionary alloc] init];
-    self.heldNumberAttributes = [[NSMutableDictionary alloc] init];
   }
   return self;
 }
 
 - (void)setNumericAttribute:(double)value forKey:(NSString*)key {
-  [self setAttribute:[NSNumber numberWithDouble:value] forKey:key inDictionary:self.numberAttributes orHoldIn:self.heldNumberAttributes];
+  [self setAttribute:[NSNumber numberWithDouble:value] forKey:key inDictionary:self.numberAttributes];
 }
 
 - (void)setStringAttribute:(NSString*)value forKey:(NSString*)key {
-  [self setAttribute:value forKey:key inDictionary:self.stringAttributes orHoldIn:self.heldStringAttributes];
+  [self setAttribute:value forKey:key inDictionary:self.stringAttributes];
 }
 
-- (void)setAttribute:(id)value forKey:(NSString*)key inDictionary:(NSMutableDictionary*)dictionary orHoldIn:(NSMutableDictionary*)held {
+- (void)setAttribute:(id)value forKey:(NSString*)key inDictionary:(NSMutableDictionary*)dictionary {
   // The nil-guard, firstSetTime stamp, equality test, and write all run on the serial
   // operationQueue so the dictionary is only ever touched from one queue. Reading the
   // dict on the caller's queue while the writer mutates it here is a use-after-free.
   dispatch_async([Teak operationQueue], ^{
-    [self applyAttribute:value forKey:key inDictionary:dictionary orHoldIn:held];
-  });
-}
-
-// Only called on operationQueue.
-- (void)applyAttribute:(id)value forKey:(NSString*)key inDictionary:(NSMutableDictionary*)dictionary orHoldIn:(NSMutableDictionary*)held {
-  // Nothing has loaded this profile, so there's no telling yet whether it has the attribute.
-  if (dictionary == nil) {
-    if (key != nil) held[key] = value;
-    return;
-  }
-
-  // Future-Pat: *only* check vs nil here, not NSNull. NSNull is fine.
-  if (dictionary[key] == nil) {
-    return;
-  }
-
-  if (self.firstSetTime == nil) {
-    self.firstSetTime = [NSDate date];
-  }
-
-  BOOL safeNotEquals = dictionary[key] == [NSNull null] || ![dictionary[key] isEqual:value];
-
-  if (safeNotEquals) {
-    if (self.scheduledBlock != nil) {
-      dispatch_block_cancel(self.scheduledBlock);
+    // Future-Pat: *only* check vs nil here, not NSNull. NSNull is fine.
+    if (dictionary[key] == nil) {
+      return;
     }
 
-    dictionary[key] = value;
-
-    self.scheduledBlock = dispatch_block_create(DISPATCH_BLOCK_INHERIT_QOS_CLASS, ^{
-      [self send];
-    });
-
-    dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, self.batch.time * NSEC_PER_SEC);
-    dispatch_after(delayTime, [Teak operationQueue], self.scheduledBlock);
-
-    // A change made once the session is ending can't count on the app staying awake for the batch
-    // timer, so send it now. The send goes to the back of operationQueue, so changes already
-    // waiting there go out with it.
-    TeakState* sessionState = self.session.currentState;
-    if (sessionState == [TeakSession Expiring] || sessionState == [TeakSession Expired]) {
-      [self sendHoldingBackgroundTask];
+    if (self.firstSetTime == nil) {
+      self.firstSetTime = [NSDate date];
     }
-  }
-}
 
-- (void)takeHeldWritesFrom:(TeakUserProfile*)profile {
-  if (profile == nil) return;
+    BOOL safeNotEquals = dictionary[key] == [NSNull null] || ![dictionary[key] isEqual:value];
 
-  dispatch_async([Teak operationQueue], ^{
-    [profile.heldStringAttributes enumerateKeysAndObjectsUsingBlock:^(NSString* key, id value, BOOL* stop) {
-      [self applyAttribute:value forKey:key inDictionary:self.stringAttributes orHoldIn:self.heldStringAttributes];
-    }];
-    [profile.heldNumberAttributes enumerateKeysAndObjectsUsingBlock:^(NSString* key, id value, BOOL* stop) {
-      [self applyAttribute:value forKey:key inDictionary:self.numberAttributes orHoldIn:self.heldNumberAttributes];
-    }];
+    if (safeNotEquals) {
+      if (self.scheduledBlock != nil) {
+        dispatch_block_cancel(self.scheduledBlock);
+      }
+
+      dictionary[key] = value;
+
+      self.scheduledBlock = dispatch_block_create(DISPATCH_BLOCK_INHERIT_QOS_CLASS, ^{
+        [self send];
+      });
+
+      dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, self.batch.time * NSEC_PER_SEC);
+      dispatch_after(delayTime, [Teak operationQueue], self.scheduledBlock);
+
+      // A change made once the session is ending can't count on the app staying awake for the batch
+      // timer, so send it now. The send goes to the back of operationQueue, so changes already
+      // waiting there go out with it.
+      TeakState* sessionState = self.session.currentState;
+      if (sessionState == [TeakSession Expiring] || sessionState == [TeakSession Expired]) {
+        [self sendHoldingBackgroundTask];
+      }
+    }
   });
 }
 
@@ -117,7 +87,7 @@
 // update pending it waits on the send still in flight or waiting to retry, which carries the last
 // update, or runs right away if there's none.
 - (BOOL)sendWithCompletionHandler:(dispatch_block_t)completionHandler {
-  // Hop onto the serial operationQueue that -applyAttribute: mutates the
+  // Hop onto the serial operationQueue that setAttribute:forKey:inDictionary: mutates the
   // attribute dictionaries on, so these reads are never concurrent with those writes.
   dispatch_async([Teak operationQueue], ^{
     // No scheduledBlock means no pending update

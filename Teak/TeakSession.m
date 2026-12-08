@@ -186,8 +186,8 @@ DefineTeakState(Expired, (@[]));
 // Waiting blocks from +whenUserIdIsOrWasReadyRunInline:, which are property writes. They're kept
 // apart from whenUserIdIsReadyRunBlocks because the two are released on different terms. A write can
 // run while the session is Expiring after being identified, and a waiting one has to run then so it
-// can't land after a newer one. A waiting callback calls into the game, so it waits for
-// UserIdentified.
+// can't land after a newer one. It also needs a loaded profile, and goes no further than the player it
+// was made for. A waiting callback calls into the game, so it waits for UserIdentified.
 + (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks {
   static NSMutableArray* ret = nil;
   static dispatch_once_t onceToken;
@@ -267,6 +267,9 @@ DefineTeakState(Expired, (@[]));
 
 // Runs the waiting inline blocks in the order they were added. The caller holds currentSessionMutex.
 + (void)runInlineBlocks:(nonnull TeakSession*)session {
+  // They write to the profile, and a failed identify loads none. They wait for one that does.
+  if (session.userProfile == nil) return;
+
   NSMutableArray* waiting = [TeakSession whenUserIdIsOrWasReadyRunInlineBlocks];
   NSArray* blocks = [waiting copy];
   [waiting removeAllObjects];
@@ -504,6 +507,10 @@ DefineTeakState(Expired, (@[]));
                                                         [TeakSession runInlineBlocks:blockSelf];
                                                       } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
                                                         [blockSelf setState:[TeakSession UserIdentified]];
+                                                      } else {
+                                                        // Already identified, by an attempt that failed, so no
+                                                        // transition runs the writes waiting for this profile.
+                                                        [TeakSession runInlineBlocks:blockSelf];
                                                       }
                                                     }
                                                   }];
@@ -520,19 +527,12 @@ DefineTeakState(Expired, (@[]));
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
 //
-// A failed identify carries no profile. It keeps the one already loaded, or, with none, gets one that
-// holds the game's writes for the reply that does load it. currentSessionMutex, which a property write
-// holds while it picks the profile and queues itself, keeps a write from falling between the swap and
-// the handover.
+// A failed identify carries no profile, so it neither replaces a loaded one nor installs an empty one.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
-  @synchronized(currentSessionMutex) {
-    @synchronized(self) {
-      if (self.currentState == [TeakSession Expired]) return;
-      TeakUserProfile* previous = self.userProfile;
-      if (userProfile == nil && previous != nil) return;
-      self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
-      [self.userProfile takeHeldWritesFrom:previous];
-    }
+  if (userProfile == nil) return;
+  @synchronized(self) {
+    if (self.currentState == [TeakSession Expired]) return;
+    self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
   }
 }
 
@@ -761,6 +761,12 @@ DefineTeakState(Expired, (@[]));
   @synchronized(currentSessionMutex) {
     // Live activity tokens are registered per user, so the next user must register them again.
     [[TeakLiveActivityTokenCache sharedCache] reset];
+
+    // Property writes still waiting are the outgoing player's, and left queued they'd be applied to the
+    // next one. With no player yet, they're for whoever identifies first.
+    if (currentSession.userId != nil) {
+      [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] removeAllObjects];
+    }
 
     // Hold the outgoing session's own monitor across its teardown. The two -setState: calls below each
     // self-synchronize individually, but only locking the session across the pair keeps another
