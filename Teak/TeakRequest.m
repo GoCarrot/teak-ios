@@ -68,13 +68,13 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 @end
 
 @implementation TeakRetryConfiguration
-// The ladder for an endpoint the server's settings don't give one. Settings can turn retries off
+// The retries for an endpoint the server's settings don't give any. Settings can turn them off
 // for an endpoint with an empty `times`.
 - (TeakRetryConfiguration*)init {
   self = [super init];
   if (self) {
     self.jitter = 2.0f;
-    self.times = @[ @2, @10, @30 ];
+    self.times = @[ @2 ];
   }
   return self;
 }
@@ -331,7 +331,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     self.hostname = hostname;
     self.session = session;
 
-    // Default configuration - Send imediately, no batching, default retry ladder
+    // Default configuration - Send imediately, no batching, default retry
     self.retry = [[TeakRetryConfiguration alloc] init];
     self.batch = [[TeakBatchConfiguration alloc] init];
     self.blackhole = NO;
