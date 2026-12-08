@@ -471,9 +471,11 @@ When a custom-scheme URL opens your app while it's running, whether your own han
 * `application:openURL:options:` on your app delegate: you only get URLs that Teak didn't handle.
 * `scene:openURLContexts:` on a scene delegate, or SwiftUI `onOpenURL`: you get every URL, including the ones Teak handled. In `scene:openURLContexts:` and in the launch URLs passed to `scene:willConnectToSession:options:`, a context's `teakHandled` property is YES for the URLs Teak handled.
 
-Universal links and URLs that launch the app are always passed on to your handlers.
+Teak passes universal links, and any URL that launches the app, on to your handlers. Where a universal link arrives depends on your app's lifecycle:
 
-In a scene-based app, a universal link opened while the app is running arrives only in `scene:continueUserActivity:` on your scene delegate. UIKit doesn't call your app delegate's `application:continueUserActivity:restorationHandler:` for it, so handle universal links in the scene delegate.
+* App delegate only: `application:continueUserActivity:restorationHandler:`.
+* UIKit scene delegate: `scene:continueUserActivity:` while the app is running, and the connection options' `userActivities` in `scene:willConnectToSession:options:` when the link launches the app. UIKit doesn't call your app delegate's `application:continueUserActivity:restorationHandler:` in a scene app, so a handler there never sees the link.
+* SwiftUI: `onOpenURL`.
 
 === Using Deep Links
 
