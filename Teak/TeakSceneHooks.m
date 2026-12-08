@@ -8,8 +8,8 @@
 //
 // scene:openURLContexts: and scene:continueUserActivity: are added when the delegate lacks them: in
 // scene apps, UIKit does not fall back to the app delegate's application:openURL:options: (measured on
-// iOS 18.6) or application:continueUserActivity:restorationHandler: (measured on iOS 18.7 and 27.2,
-// with the app running).
+// iOS 18.6) or application:continueUserActivity:restorationHandler: (measured with the app running on
+// iOS 18.7 and 27.2 devices and an iOS 17.5 simulator).
 //
 // Every URL context reaches the scene delegate, after Teak has seen it. The ones Teak handled are
 // marked, and the host can read that from -[UIOpenURLContext teakHandled].

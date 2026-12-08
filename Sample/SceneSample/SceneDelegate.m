@@ -79,7 +79,8 @@ void SceneSampleAttachStatus(UIWindow* window) {
 }
 
 // The window comes from UISceneStoryboardFile; these only attach the status label. Neither class
-// implements scene:openURLContexts: or scene:continueUserActivity:, like many migrated apps.
+// implements scene:continueUserActivity:, like many migrated apps, and neither implements
+// scene:openURLContexts: unless -SceneSampleLogURLContexts YES adds a logging one.
 
 @implementation SceneDelegate
 
