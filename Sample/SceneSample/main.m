@@ -16,13 +16,42 @@
 #import "AppDelegate.h"
 #import "SceneDelegate.h"
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 // Step 1:
 // Import Teak into the main.m file to use the initialization method.
 #import <Teak/Teak.h>
 
+// -SceneSampleAppDelegateActivity YES gives the app delegate its own universal link handler, the
+// setup where the scene delegate has none and only the app delegate handles links.
+static BOOL SceneSampleAppDelegateContinueUserActivity(id self, SEL _cmd, UIApplication* application, NSUserActivity* activity, void (^restorationHandler)(NSArray*)) {
+  NSLog(@"SceneSample: app delegate continueUserActivity %@", activity.webpageURL);
+  return NO;
+}
+
+// -SceneSampleLogURLContexts YES gives the scene delegate a scene:openURLContexts: that only logs, to
+// show which entry point a link arrived on.
+static void SceneSampleLogURLContexts(id self, SEL _cmd, UIScene* scene, NSSet<UIOpenURLContext*>* contexts) API_AVAILABLE(ios(13.0)) {
+  for (UIOpenURLContext* context in contexts) {
+    NSLog(@"SceneSample: scene openURLContexts %@", context.URL);
+  }
+}
+
 int main(int argc, char* argv[]) {
   @autoreleasepool {
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"SceneSampleAppDelegateActivity"]) {
+      SEL sel = @selector(application:continueUserActivity:restorationHandler:);
+      const char* types = protocol_getMethodDescription(@protocol(UIApplicationDelegate), sel, NO, YES).types;
+      class_addMethod([AppDelegate class], sel, (IMP)SceneSampleAppDelegateContinueUserActivity, types);
+    }
+    if (@available(iOS 13, *)) {
+      if ([[NSUserDefaults standardUserDefaults] boolForKey:@"SceneSampleLogURLContexts"]) {
+        SEL sel = @selector(scene:openURLContexts:);
+        const char* types = protocol_getMethodDescription(@protocol(UISceneDelegate), sel, NO, YES).types;
+        class_addMethod([SceneDelegate class], sel, (IMP)SceneSampleLogURLContexts, types);
+      }
+    }
+
     // Step 2:
     // Initialize Teak inside the @autoreleasepool but before UIApplicationMain() is called.
     [Teak initForApplicationId:@"613659812345256"                    // Use your Teak Application Id here.

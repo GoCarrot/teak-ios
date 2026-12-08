@@ -76,7 +76,7 @@ extern NSDictionary* _Nonnull TeakNotificationCategories;
 @end
 
 @interface TeakSceneHooks (Discovery)
-+ (void)installForAppDelegateClass:(nullable Class)appDelegateClass hostHandlesUserActivity:(BOOL)hostHandlesUserActivity;
++ (void)installForAppDelegateClass:(nullable Class)appDelegateClass;
 @end
 
 void TeakLifecycleDidBecomeActive(UIApplication* _Nullable application);

@@ -6,12 +6,10 @@
 
 // Scene delegate hooks. Each hooked class gets its own hook IMP capturing that class's original.
 //
-// scene:openURLContexts: is added when the delegate lacks it: in scene apps, UIKit does not fall back
-// to the app delegate's application:openURL:options: (measured on iOS 18.6). Whether UIKit falls back
-// to application:continueUserActivity:restorationHandler: is unmeasured, so scene:continueUserActivity:
-// is only added when the host app delegate doesn't implement that method. If there is a fallback,
-// Teak's app delegate hook already sees the activity; if there isn't, the host's own universal links
-// were already dead.
+// scene:openURLContexts: and scene:continueUserActivity: are added when the delegate lacks them: in
+// scene apps, UIKit does not fall back to the app delegate's application:openURL:options: (measured on
+// iOS 18.6) or application:continueUserActivity:restorationHandler: (measured with the app running on
+// iOS 18.7 and 27.2 devices and an iOS 17.5 simulator).
 //
 // Every URL context reaches the scene delegate, after Teak has seen it. The ones Teak handled are
 // marked, and the host can read that from -[UIOpenURLContext teakHandled].
@@ -27,10 +25,6 @@ typedef IMP (*TeakHookFactory)(SEL sel, IMP original);
 static NSObject* sHookLock = nil;
 static NSMutableSet<NSValue*>* sTeakHookIMPs = nil;
 static char sTeakHandledKey;
-// Whether hooks may add scene:continueUserActivity:, which is when the host app delegate doesn't
-// implement application:continueUserActivity:restorationHandler:. Set by the install; read by every
-// hook the install makes, including the ones made later from the configuration wrap and observers.
-static BOOL sAddContinueUserActivity = YES;
 
 static void TeakSceneHooksInitRegistry(void) {
   static dispatch_once_t onceToken;
@@ -86,7 +80,7 @@ static void TeakSceneHandleConnectionOptions(UISceneConnectionOptions* connectio
 
 #pragma mark - Hook factories
 
-static void TeakSceneHookClass(Class klass, NSString* source, BOOL addContinueUserActivity);
+static void TeakSceneHookClass(Class klass, NSString* source);
 
 API_AVAILABLE(ios(13.0))
 static IMP TeakConfigurationHook(SEL sel, IMP original) {
@@ -94,7 +88,7 @@ static IMP TeakConfigurationHook(SEL sel, IMP original) {
   return imp_implementationWithBlock(^UISceneConfiguration*(id self, UIApplication* application, UISceneSession* session, UISceneConnectionOptions* options) {
     UISceneConfiguration* configuration = host(self, sel, application, session, options);
     if (configuration.delegateClass != nil) {
-      TeakSceneHookClass(configuration.delegateClass, @"configuration", sAddContinueUserActivity);
+      TeakSceneHookClass(configuration.delegateClass, @"configuration");
     }
     return configuration;
   });
@@ -182,14 +176,14 @@ static BOOL TeakSceneHookSelector(Class klass, SEL sel, Protocol* protocol, BOOL
   }
 }
 
-static void TeakSceneHookClass(Class klass, NSString* source, BOOL addContinueUserActivity) {
+static void TeakSceneHookClass(Class klass, NSString* source) {
   if (klass == nil) return;
   if (@available(iOS 13, *)) {
     Protocol* sceneDelegate = objc_getProtocol("UISceneDelegate");
     BOOL hooked = NO;
     hooked |= TeakSceneHookSelector(klass, @selector(scene:willConnectToSession:options:), sceneDelegate, YES, TeakWillConnectHook);
     hooked |= TeakSceneHookSelector(klass, @selector(scene:openURLContexts:), sceneDelegate, YES, TeakOpenURLContextsHook);
-    hooked |= TeakSceneHookSelector(klass, @selector(scene:continueUserActivity:), sceneDelegate, addContinueUserActivity, TeakContinueUserActivityHook);
+    hooked |= TeakSceneHookSelector(klass, @selector(scene:continueUserActivity:), sceneDelegate, YES, TeakContinueUserActivityHook);
     if (hooked) {
       TeakLog_i(@"sdk.init", @{@"scene_hooks" : NSStringFromClass(klass), @"source" : source});
     }
@@ -197,7 +191,7 @@ static void TeakSceneHookClass(Class klass, NSString* source, BOOL addContinueUs
 }
 
 + (void)swizzleInto:(Class)klass {
-  TeakSceneHookClass(klass, @"swizzleInto", NO);
+  TeakSceneHookClass(klass, @"swizzleInto");
 }
 
 // Scene delegate classes named in the Info.plist manifest, for every session role. Unity's UnityScene
@@ -218,18 +212,16 @@ static void TeakSceneHookClass(Class klass, NSString* source, BOOL addContinueUs
         TeakLog_e(@"sdk.init", @{@"scene_hooks" : className, @"error" : @"class not found"});
         continue;
       }
-      TeakSceneHookClass(klass, @"manifest", sAddContinueUserActivity);
+      TeakSceneHookClass(klass, @"manifest");
     }
   }
 }
 
-+ (void)installForAppDelegateClass:(Class)appDelegateClass hostHandlesUserActivity:(BOOL)hostHandlesUserActivity {
-  sAddContinueUserActivity = !hostHandlesUserActivity;
-
++ (void)installForAppDelegateClass:(Class)appDelegateClass {
   [self hookSceneDelegatesInManifest:[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIApplicationSceneManifest"]];
 
   // SwiftUI's App lifecycle scene delegate.
-  TeakSceneHookClass(objc_getClass("SwiftUI.AppSceneDelegate"), @"swiftui", sAddContinueUserActivity);
+  TeakSceneHookClass(objc_getClass("SwiftUI.AppSceneDelegate"), @"swiftui");
 
   // Scene delegate classes chosen at runtime by the app delegate. Adding this method when it's absent
   // would change how UIKit resolves scene configurations.
@@ -248,7 +240,7 @@ static void TeakSceneHookClass(Class klass, NSString* source, BOOL addContinueUs
                                                     UIApplication* application = notification.object;
                                                     if (![application isKindOfClass:[UIApplication class]]) return;
                                                     for (UISceneSession* session in application.openSessions) {
-                                                      TeakSceneHookClass(session.configuration.delegateClass, @"open_session", sAddContinueUserActivity);
+                                                      TeakSceneHookClass(session.configuration.delegateClass, @"open_session");
                                                     }
                                                   }];
 
@@ -260,7 +252,7 @@ static void TeakSceneHookClass(Class klass, NSString* source, BOOL addContinueUs
                                                   usingBlock:^(NSNotification* notification) {
                                                     UIScene* scene = notification.object;
                                                     if (![scene isKindOfClass:[UIScene class]] || scene.delegate == nil) return;
-                                                    TeakSceneHookClass([scene.delegate class], @"will_connect", sAddContinueUserActivity);
+                                                    TeakSceneHookClass([scene.delegate class], @"will_connect");
                                                   }];
   });
 }

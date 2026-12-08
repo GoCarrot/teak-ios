@@ -340,10 +340,9 @@ void Teak_Plant(Class appDelegateClass, NSString* appId, NSString* appSecret) {
     sHostDRRNFCHIMP = (void (*)(id, SEL, UIApplication*, NSDictionary*, void (^)(UIBackgroundFetchResult)))class_replaceMethod(appDelegateClass, appDRRNFCHMethod.name, method_getImplementation(ctAppDRRNFCH), appDRRNFCHMethod.types);
   }
 
-  // Scene delegates: links and launch URLs. After the app delegate hooks, so it can tell whether
-  // the host app delegate handles user activities itself.
+  // Scene delegates: links and launch URLs.
   if (@available(iOS 13, *)) {
-    [TeakSceneHooks installForAppDelegateClass:appDelegateClass hostHandlesUserActivity:sHostContinueUserActivityIMP != NULL];
+    [TeakSceneHooks installForAppDelegateClass:appDelegateClass];
   }
 
   // Lifecycle for scene-based apps

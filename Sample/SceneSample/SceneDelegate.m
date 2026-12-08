@@ -19,12 +19,13 @@
 static NSInteger sBecameActive = 0;
 static NSInteger sResignedActive = 0;
 static NSInteger sDeepLinks = 0;
+static NSInteger sLinksReceived = 0;
 static NSString* sLastDeepLink = @"none";
 static NSString* const SceneSampleStatusChanged = @"SceneSampleStatusChanged";
 
 static NSString* SceneSampleStatusText(void) {
-  return [NSString stringWithFormat:@"Teak lifecycle: active %ld, resign %ld\nTeak deep links: %ld\nLast: %@",
-                                    (long)sBecameActive, (long)sResignedActive, (long)sDeepLinks, sLastDeepLink];
+  return [NSString stringWithFormat:@"Teak lifecycle: active %ld, resign %ld\nTeak links received: %ld\nTeak deep links: %ld\nLast: %@",
+                                    (long)sBecameActive, (long)sResignedActive, (long)sLinksReceived, (long)sDeepLinks, sLastDeepLink];
 }
 
 void SceneSampleInstallStatus(void) {
@@ -36,6 +37,8 @@ void SceneSampleInstallStatus(void) {
         if ([callback isEqualToString:@"applicationDidBecomeActive:"]) sBecameActive++;
         else if ([callback isEqualToString:@"applicationWillResignActive:"]) sResignedActive++;
         else return;
+      } else if ([event isEqualToString:@"deep_link.request.send"]) {
+        sLinksReceived++;
       } else if ([event isEqualToString:@"deep_link.handled"]) {
         sDeepLinks++;
         sLastDeepLink = data[@"url"] ?: @"?";
@@ -76,12 +79,14 @@ void SceneSampleAttachStatus(UIWindow* window) {
 }
 
 // The window comes from UISceneStoryboardFile; these only attach the status label. Neither class
-// implements scene:openURLContexts: or scene:continueUserActivity:, like many migrated apps.
+// implements scene:continueUserActivity:, like many migrated apps, and neither implements
+// scene:openURLContexts: unless -SceneSampleLogURLContexts YES adds a logging one.
 
 @implementation SceneDelegate
 
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)connectionOptions {
-  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s)", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count);
+  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s), scene continueUserActivity: %@", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count,
+        [self respondsToSelector:@selector(scene:continueUserActivity:)] ? @"YES" : @"NO");
   SceneSampleAttachStatus(self.window);
 }
 
@@ -90,7 +95,8 @@ void SceneSampleAttachStatus(UIWindow* window) {
 @implementation RuntimeSceneDelegate
 
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)connectionOptions {
-  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s)", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count);
+  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s), scene continueUserActivity: %@", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count,
+        [self respondsToSelector:@selector(scene:continueUserActivity:)] ? @"YES" : @"NO");
   if (self.window == nil) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
     self.window.rootViewController = [[UIStoryboard storyboardWithName:@"Main" bundle:nil] instantiateInitialViewController];
