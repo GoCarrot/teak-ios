@@ -1,5 +1,9 @@
 #import "TeakRequest.h"
 
+// How long after its first attempt a send may still be retried, in seconds. The server dedupes a
+// request_id for five minutes; this leaves room for the last attempt's own trip.
+extern const NSTimeInterval TeakRequestMaxRetryAge;
+
 // One logical send of a request, frozen when -send runs. A retry resends this, so it goes out
 // with the same request_id and bytes however the request has changed since.
 @interface TeakRequestSend : NSObject
@@ -12,6 +16,13 @@
 @property (strong, nonatomic) NSDate* _Nullable sendDate;
 // A retry is scheduled only from the reply to the attempt before it, so attempts never overlap.
 @property (nonatomic) NSUInteger retries;
+// mach_continuous_time() when -send put it on the wire the first time, 0 until then. That clock keeps counting while the
+// app is suspended and ignores changes to the device's date.
+@property (atomic) uint64_t firstSendTime;
+// Seconds since the first attempt, 0 before it.
+@property (nonatomic, readonly) NSTimeInterval age;
+// The reply to the last failed attempt, handed to the callback if the send ends while waiting to retry.
+@property (atomic, strong) NSDictionary* _Nullable lastReplyPayload;
 // Set by -cancel. A cancelled send is never transmitted again, so a retry still waiting to fire
 // is a no-op, and a reply to it is not retried.
 @property (atomic, readonly) BOOL cancelled;
