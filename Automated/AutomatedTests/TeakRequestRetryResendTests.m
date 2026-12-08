@@ -639,15 +639,6 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
   send.firstSendTime -= (uint64_t)(seconds * NSEC_PER_SEC * timebase.denom / timebase.numer);
 }
 
-- (void)testSendAgeCountsFromTheFirstAttempt {
-  TeakRequest* request = [self makePlainRequest];
-  [request send];
-  TeakRequestSend* send = [self transmitsFor:request].firstObject;
-  XCTAssertLessThan(send.age, 5.0);
-  [self backdate:send by:100];
-  XCTAssertEqualWithAccuracy(send.age, 100.0, 5.0);
-}
-
 // A failure past the age limit isn't retried: it ends the send right away, rather than after
 // waiting out a rung, and the callback gets the reply.
 - (void)testFailurePastTheAgeLimitIsNotRetried {

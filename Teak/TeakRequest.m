@@ -189,14 +189,15 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
   [self finish];
 }
 
-- (BOOL)cancelIfWaitingToRetry {
+- (void)supersede {
+  BOOL cancelNow;
   @synchronized(self) {
-    if (!self.waitingToRetry) return NO;
+    // Nothing can transmit it once this is seen: a retry clears waitingToRetry under this lock
+    // before it transmits, and transmitting checks cancelled under it too.
+    cancelNow = self.waitingToRetry;
+    if (!cancelNow) _superseded = YES;
   }
-  // Nothing can transmit it between the check and here: a retry clears waitingToRetry under
-  // this lock before it transmits, and transmitting checks cancelled under it too.
-  [self cancel];
-  return YES;
+  if (cancelNow) [self cancel];
 }
 
 - (void)addCompletionHandler:(dispatch_block_t)completionHandler {
@@ -568,11 +569,18 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
       teak_try {
         BOOL isNoResponse = [TeakRequest isNoResponseFailure:response error:error];
         BOOL isFailure = isNoResponse || response.statusCode >= 500;
-        // A reply to a send that was cancelled doesn't get a retry.
-        BOOL isCancelled = send.cancelled;
         BOOL isExpired = send.age > TeakRequestMaxRetryAge;
+        BOOL dropped;
+        BOOL retry;
+        // Under the send's lock, so -supersede either sees it waiting to retry or marks it first.
+        @synchronized(send) {
+          // A cancelled send's reply, or a superseded one's failure, ends it: no retry, no callback.
+          dropped = send.cancelled || (send.superseded && isFailure);
+          retry = !dropped && isFailure && !isExpired && send.retries < [self.retry.times count];
+          if (retry) send.waitingToRetry = YES;
+        }
 
-        if (!isCancelled && isFailure && !isExpired && send.retries < [self.retry.times count]) {
+        if (retry) {
           // A request that got no HTTP reply (a timeout, a dropped connection, a pooled
           // socket the OS closed while the app was backgrounded) or a 5xx reply climbs the
           // retry ladder. A resend carries the same request id, so a server
@@ -583,9 +591,6 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 
           send.retries++;
           send.lastReplyPayload = payload;
-          @synchronized(send) {
-            send.waitingToRetry = YES;
-          }
           TeakLog_i(@"request.retry", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
 
           dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC);
@@ -612,7 +617,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
           // No retry, so this is the send's last reply. Set first so a callback that raises
           // still finishes it.
           finished = YES;
-          [self finishSend:send withPayload:payload response:response error:error expired:(isFailure && isExpired)];
+          if (!dropped) [self finishSend:send withPayload:payload response:response error:error expired:(isFailure && isExpired)];
         }
       }
       teak_catch_report;

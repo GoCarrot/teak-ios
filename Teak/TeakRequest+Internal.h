@@ -25,6 +25,8 @@ extern const NSTimeInterval TeakRequestMaxRetryAge;
 @property (atomic, strong) NSDictionary* _Nullable lastReplyPayload;
 // YES from a failed attempt until its retry goes out. Guarded by @synchronized(self).
 @property (nonatomic) BOOL waitingToRetry;
+// Set by -supersede on a send in flight. Guarded by @synchronized(self).
+@property (nonatomic, readonly) BOOL superseded;
 // Set by -cancel. A cancelled send is never transmitted again, so a retry still waiting to fire
 // is a no-op, and a reply to it is not retried.
 @property (atomic, readonly) BOOL cancelled;
@@ -35,9 +37,9 @@ extern const NSTimeInterval TeakRequestMaxRetryAge;
 // Cancels the attempt in flight and stops any retry still waiting to fire. Cancelling the task
 // alone wouldn't reach those: a retry is a block on a timer, not a task.
 - (void)cancel;
-// Cancels the send only if it's waiting to retry, not while an attempt is in flight. Returns
-// whether it cancelled.
-- (BOOL)cancelIfWaitingToRetry;
+// For a send a newer one replaces. Waiting to retry, it's cancelled. In flight, the attempt is left
+// to land; a good reply still reaches the callback, but a failure ends the send like a cancel.
+- (void)supersede;
 // Runs `completionHandler` once the send is done, or right away if it already is. Runs once per send
 // whatever ends it, unlike the request's callback, which only runs for a reply.
 - (void)addCompletionHandler:(nullable dispatch_block_t)completionHandler;

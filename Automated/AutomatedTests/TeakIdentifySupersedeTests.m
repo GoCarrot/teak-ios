@@ -159,17 +159,31 @@ extern NSString* const currentSessionMutex;
   XCTAssertFalse(first.cancelled, @"an identify in flight was cancelled");
 }
 
-// A user switch: A's identify is waiting to retry when B's starts on the replacement session.
-- (void)testUserSwitchCancelsTheOldUsersIdentify {
-  TeakSession* sessionA = [TeakSession currentSession];
-  TeakRequestSend* identifyA = [self identify:sessionA as:@"player-a"];
-  [self fail:identifyA];
+// A superseded identify that was in flight gets no retry if it fails: its resend would land after
+// the newer one.
+- (void)testSupersededIdentifyIsNotRetriedWhenItFails {
+  TeakSession* session = [TeakSession currentSession];
+  TeakRequestSend* first = [self identify:session as:@"player-a"];
+  [self identify:session as:@"player-a"];
 
-  [TeakSession logoutReusingCurrentSession:YES];
-  TeakRequestSend* identifyB = [self identify:currentSession as:@"player-b"];
+  [first.request response:nil payload:@{} withError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil] forSend:first];
 
-  XCTAssertTrue(identifyA.cancelled, @"A's identify can still land after B's");
-  XCTAssertFalse(identifyB.cancelled);
+  XCTAssertFalse(TeakTestWaitUntil(0.5, ^BOOL {
+    return first.retries > 0;
+  }), @"the superseded identify went back on the ladder");
+}
+
+// A superseded identify that was in flight and gets a good reply still reaches the session.
+- (void)testSupersededIdentifyStillHandlesAGoodReply {
+  TeakSession* session = [TeakSession currentSession];
+  TeakRequestSend* first = [self identify:session as:@"player-a"];
+  [self identify:session as:@"player-a"];
+
+  [first.request response:nil payload:@{@"country_code" : @"XX"} withError:nil forSend:first];
+
+  XCTAssertTrue(TeakTestWaitUntil(2.0, ^BOOL {
+    return [session.countryCode isEqualToString:@"XX"];
+  }), @"the superseded identify's good reply was dropped");
 }
 
 // Logging out with no new identify yet still cancels it, and its reply doesn't reach the game.

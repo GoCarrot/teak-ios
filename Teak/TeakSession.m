@@ -45,8 +45,7 @@ static NSString* const deviceConfigurationObserverMutex = @"io.teak.sdk.deviceCo
 
 // The latest /users.json send, across sessions, while it's in flight or waiting to retry. Only the
 // latest identify is current: an older one's retry landing after it would hand the game the wrong
-// player's data, so a new identify cancels it if it's waiting to retry, and its session expiring
-// cancels it outright. Leaf lock.
+// player's data, so a new identify supersedes it, and its session expiring cancels it. Leaf lock.
 static __weak TeakRequestSend* lastIdentifySend;
 static NSString* const lastIdentifySendMutex = @"io.teak.sdk.lastIdentifySendMutex";
 
@@ -520,8 +519,8 @@ DefineTeakState(Expired, (@[]));
       if ([request send]) {
         lastIdentifySend = request.currentSend;
         // An attempt in flight is left to land: it may count the launch, and it goes out before
-        // this one. One waiting to retry has already failed once, and its resend would land after.
-        [previous cancelIfWaitingToRetry];
+        // this one. But it gets no retry, which would land after this one.
+        [previous supersede];
       }
     }
   }
@@ -545,12 +544,14 @@ DefineTeakState(Expired, (@[]));
 // after with older values.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
   TeakUserProfile* replaced = nil;
+  TeakUserProfile* replacement = nil;
   @synchronized(self) {
     if (self.currentState == [TeakSession Expired]) return;
     replaced = self.userProfile;
-    self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
+    replacement = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
+    self.userProfile = replacement;
   }
-  [replaced handOffTo:self.userProfile];
+  [replaced handOffTo:replacement];
 }
 
 - (void)sendHeartbeat {
