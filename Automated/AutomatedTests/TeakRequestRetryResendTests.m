@@ -534,7 +534,7 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
 }
 
 // One sent request per kind of failure, each with that failure already delivered to it. Failing them
-// together means a test waits out the default ladder's first rung once, not once per failure.
+// together means a test waits out the default retry once, not once per failure.
 - (NSArray<TeakRequest*>*)failedRequestsWithEndpointConfigurations:(NSDictionary*)endpointConfigurations {
   NSMutableArray<TeakRequest*>* requests = [NSMutableArray array];
   for (NSDictionary* failure in [self ladderFailures]) {
@@ -551,14 +551,21 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
   return requests;
 }
 
-// An endpoint the settings give no ladder still has one.
-- (void)testNoServerLadderRetriesOnTheDefault {
+// An endpoint the settings give no retry times is resent once, and the caller hears from that attempt.
+- (void)testNoServerRetryTimesRetriesOnceByDefault {
   for (TeakRequest* request in [self failedRequestsWithEndpointConfigurations:@{}]) {
-    XCTAssertEqualObjects(request.retry.times, (@[ @2, @10, @30 ]));
+    XCTAssertEqualObjects(request.retry.times, (@[ @2 ]));
     XCTAssertEqual(request.retry.jitter, 2.0f);
-    // The first rung is 2s +/- 2s.
-    XCTAssertEqual([self waitForTransmits:2 of:request timeout:6.0], 2u, @"not resent on the default ladder");
+    // The retry is 2s +/- 2s out.
+    XCTAssertEqual([self waitForTransmits:2 of:request timeout:6.0], 2u, @"not resent by default");
+
+    XCTestExpectation* answered = [self expectationWithDescription:@"callback ran"];
+    request.callback = ^(NSDictionary* reply) {
+      [answered fulfill];
+    };
+    [self deliver:request status:500 error:nil];
   }
+  [self waitForExpectationsWithTimeout:3.0 handler:nil];
 }
 
 - (void)testServerCanTurnRetriesOff {
@@ -566,7 +573,7 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
     @"gocarrot.com" : @{@"/me/other" : @{@"retry" : @{@"times" : @[]}}}
   }];
 
-  // Past the latest the default ladder's first rung could fire.
+  // Past the latest the default retry could fire.
   [self waitForTransmits:NSUIntegerMax of:requests.lastObject timeout:4.5];
 
   for (TeakRequest* request in requests) {
