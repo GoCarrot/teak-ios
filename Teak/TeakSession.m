@@ -43,6 +43,12 @@ NSString* const currentSessionMutex = @"TeakCurrentSessionMutex";
 // runs under it.
 static NSString* const deviceConfigurationObserverMutex = @"io.teak.sdk.deviceConfigurationObserverMutex";
 
+// The latest /users.json send, across sessions, while it's in flight or waiting to retry. Only the
+// latest identify is current: an older one landing after it would hand the game the wrong player's
+// data, so a new identify, or its session expiring, cancels it. Leaf lock.
+static __weak TeakRequestSend* lastIdentifySend;
+static NSString* const lastIdentifySendMutex = @"io.teak.sdk.lastIdentifySendMutex";
+
 NSString* const TeakOptedIn = @"opted_in";
 NSString* const TeakOptedOut = @"opted_out";
 NSString* const TeakAvailable = @"available";
@@ -508,7 +514,19 @@ DefineTeakState(Expired, (@[]));
                                                     }
                                                   }];
 
-    [request send];
+    @synchronized(lastIdentifySendMutex) {
+      [lastIdentifySend cancel];
+      [request send];
+      lastIdentifySend = request.currentSend;
+    }
+  }
+}
+
+// Cancels this session's identify if it's still in flight or waiting to retry.
+- (void)cancelPendingIdentify {
+  @synchronized(lastIdentifySendMutex) {
+    TeakRequestSend* send = lastIdentifySend;
+    if (send.request.session == self) [send cancel];
   }
 }
 
@@ -516,11 +534,17 @@ DefineTeakState(Expired, (@[]));
 // session expired and was replaced. An expired session gets no profile: the profile holds the session,
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
+//
+// The reply's profile replaces the one before it, so the old one's pending update and send are
+// dropped rather than left to land after the new one's under the old write_epoch.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
+  TeakUserProfile* replaced = nil;
   @synchronized(self) {
     if (self.currentState == [TeakSession Expired]) return;
+    replaced = self.userProfile;
     self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
   }
+  [replaced retire];
 }
 
 - (void)sendHeartbeat {
@@ -656,6 +680,7 @@ DefineTeakState(Expired, (@[]));
   // Idempotent, and a no-op where the replacement site already detached before expiring the session.
   [self detachDeviceConfigurationObservers];
   [TeakEvent removeEventHandler:self];
+  [self cancelPendingIdentify];
   dispatch_async([Teak operationQueue], ^{
     self.userProfile = nil;
   });
