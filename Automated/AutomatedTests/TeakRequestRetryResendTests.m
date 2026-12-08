@@ -648,18 +648,21 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
   XCTAssertEqualWithAccuracy(send.age, 100.0, 5.0);
 }
 
-// A failure past the age limit isn't retried; it ends the send and the callback gets the reply.
+// A failure past the age limit isn't retried: it ends the send right away, rather than after
+// waiting out a rung, and the callback gets the reply.
 - (void)testFailurePastTheAgeLimitIsNotRetried {
   __block NSUInteger callbacks = 0;
-  TeakRequest* request = [self makeCallbackRequestWithLadder:@[ @0 ] callback:^(NSDictionary* reply) { callbacks++; }];
+  TeakRequest* request = [self makeCallbackRequestWithLadder:@[ @5 ] callback:^(NSDictionary* reply) { callbacks++; }];
   [request send];
   XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
   [self backdate:[self transmitsFor:request].firstObject by:TeakRequestMaxRetryAge + 1];
 
   [self deliver:request status:503 error:nil];
 
-  XCTAssertEqual([self settledTransmitsOf:request], 1u, @"retried past the age limit");
-  XCTAssertEqual(callbacks, 1u);
+  XCTAssertTrue(TeakTestWaitUntil(1.0, ^BOOL {
+    return callbacks == 1;
+  }), @"the send waited for a retry past the age limit");
+  XCTAssertEqual([self transmitsFor:request].count, 1u);
 }
 
 // A retry already waiting when the limit passes (say, frozen while the app was suspended) doesn't
