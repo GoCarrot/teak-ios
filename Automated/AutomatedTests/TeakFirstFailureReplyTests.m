@@ -324,6 +324,62 @@ extern Teak* _teakSharedInstance;
   [[NSNotificationCenter defaultCenter] removeObserver:observer];
 }
 
+// Dispatches a launch from `url`, fails its identify, then answers the retry with `lateLink`.
+// Returns the routes followed, by name, in order.
+- (NSArray<NSString*>*)routesForLaunchFrom:(NSString*)url thenLateLink:(NSString*)lateLink {
+  NSMutableArray<NSString*>* routed = [NSMutableArray array];
+  [TeakLink registerRoute:@"/first-failure/:name"
+                     name:@""
+              description:@""
+                    block:^(NSDictionary* parameters) {
+                      @synchronized(routed) {
+                        [routed addObject:parameters[@"name"]];
+                      }
+                    }];
+  TeakSession* session = [TeakSession currentSession];
+  TeakLaunchDataOperation* launchData = url == nil ? [TeakLaunchDataOperation unattributed] : [TeakLaunchDataOperation fromOpenUrl:[NSURL URLWithString:url]];
+  [launchData start];
+  session.launchDataOperation = launchData;
+  TeakRequestSend* identify = [self identifyInFlightFor:session];
+  // Routing needs a queue to run on. Set only now, so entering Configured above queued no identify.
+  [self spin];
+  _teakSharedInstance = [[Teak alloc] init];
+  _teakSharedInstance.operationQueue = [[NSOperationQueue alloc] init];
+  _teakSharedInstance.waitForDeepLink = [[TeakWaitForDeepLink alloc] init];
+  [_teakSharedInstance.waitForDeepLink addToQueue:_teakSharedInstance.operationQueue];
+
+  [self fail:identify];
+  XCTAssertTrue([self waitForTransmits:2]);
+  [self reply:identify status:200 payload:@{@"deep_link" : lateLink}];
+  [self spin];
+  [_teakSharedInstance.operationQueue waitUntilAllOperationsAreFinished];
+
+  @synchronized(routed) {
+    return [routed copy];
+  }
+}
+
+- (NSString*)linkTo:(NSString*)name {
+  return [NSString stringWithFormat:@"teak%@:///first-failure/%@", [TeakConfiguration configuration].appConfiguration.appId, name];
+}
+
+- (void)testALateDeepLinkIsFollowedWhenTheLaunchHadNone {
+  NSString* lateLink = [[self linkTo:@"late"] stringByAppendingString:@"?teak_rewardlink_id=1&teak_reward_id=9"];
+
+  NSArray<NSString*>* routed = [self routesForLaunchFrom:nil thenLateLink:lateLink];
+
+  XCTAssertEqualObjects(routed, @[ @"late" ]);
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
+    return [[TeakTransmitRecorder lastTransmit].request.endpoint isEqualToString:@"/9/clicks"];
+  }), @"the late link's reward wasn't claimed");
+}
+
+- (void)testALateDeepLinkIsIgnoredWhenTheLaunchAlreadyFollowedOne {
+  NSArray<NSString*>* routed = [self routesForLaunchFrom:[self linkTo:@"first"] thenLateLink:[self linkTo:@"late"]];
+
+  XCTAssertEqualObjects(routed, @[ @"first" ]);
+}
+
 - (void)testAPropertySetWhileIdentifyIsRetryingIsKept {
   TeakSession* session = [TeakSession currentSession];
   TeakRequestSend* identify = [self identifyInFlightFor:session];
