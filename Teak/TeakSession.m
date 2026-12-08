@@ -186,8 +186,8 @@ DefineTeakState(Expired, (@[]));
 // Waiting blocks from +whenUserIdIsOrWasReadyRunInline:, which are property writes. They're kept
 // apart from whenUserIdIsReadyRunBlocks because the two are released on different terms. A write can
 // run while the session is Expiring after being identified, and a waiting one has to run then so it
-// can't land after a newer one. A waiting callback calls into the game, so it waits for
-// UserIdentified.
+// can't land after a newer one. It also needs a loaded profile, and goes no further than the player it
+// was made for. A waiting callback calls into the game, so it waits for UserIdentified.
 + (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks {
   static NSMutableArray* ret = nil;
   static dispatch_once_t onceToken;
@@ -267,6 +267,9 @@ DefineTeakState(Expired, (@[]));
 
 // Runs the waiting inline blocks in the order they were added. The caller holds currentSessionMutex.
 + (void)runInlineBlocks:(nonnull TeakSession*)session {
+  // They write to the profile, and a failed identify loads none. They wait for one that does.
+  if (session.userProfile == nil) return;
+
   NSMutableArray* waiting = [TeakSession whenUserIdIsOrWasReadyRunInlineBlocks];
   NSArray* blocks = [waiting copy];
   [waiting removeAllObjects];
@@ -462,13 +465,22 @@ DefineTeakState(Expired, (@[]));
                                                     if (reply[@"deep_link"]) {
                                                       NSString* deepLink = reply[@"deep_link"];
                                                       NSURL* url = [NSURL URLWithString:deepLink];
-                                                      TeakLaunchDataOperation* launchDataOperation = blockSelf.launchDataOperation;
-                                                      if (url && launchDataOperation != nil) {
-                                                        NSString* payloadLaunchLink = payload[@"launch_link"];
-                                                        NSURL* launchLink = payloadLaunchLink == nil || payloadLaunchLink == ((NSString*)[NSNull null]) ? nil : [NSURL URLWithString:payloadLaunchLink];
-                                                        blockSelf.launchDataOperation = [launchDataOperation updateDeepLink:url withLaunchLink:launchLink];
+                                                      TeakLaunchData* dispatched = nil;
+                                                      TeakLaunchData* updated = nil;
+                                                      // The lock the launch is dispatched under, so it's either dispatched with
+                                                      // this link or already gone without it.
+                                                      @synchronized(blockSelf) {
+                                                        TeakLaunchDataOperation* launchDataOperation = blockSelf.launchDataOperation;
+                                                        if (url && launchDataOperation != nil) {
+                                                          NSString* payloadLaunchLink = payload[@"launch_link"];
+                                                          NSURL* launchLink = payloadLaunchLink == nil || payloadLaunchLink == ((NSString*)[NSNull null]) ? nil : [NSURL URLWithString:payloadLaunchLink];
+                                                          if (blockSelf.launchAttributionProcessed) dispatched = launchDataOperation.result;
+                                                          blockSelf.launchDataOperation = [launchDataOperation updateDeepLink:url withLaunchLink:launchLink];
+                                                          updated = blockSelf.launchDataOperation.result;
+                                                        }
                                                       }
                                                       TeakLog_i(@"deep_link.processed", deepLink);
+                                                      if (dispatched != nil) [blockSelf dispatchLateLaunchData:updated after:dispatched];
                                                     }
 
                                                     // Additional data
@@ -504,10 +516,17 @@ DefineTeakState(Expired, (@[]));
                                                         [TeakSession runInlineBlocks:blockSelf];
                                                       } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
                                                         [blockSelf setState:[TeakSession UserIdentified]];
+                                                      } else {
+                                                        // Already identified, by an attempt that failed, so no
+                                                        // transition runs the writes waiting for this profile.
+                                                        [TeakSession runInlineBlocks:blockSelf];
                                                       }
                                                     }
                                                   }];
 
+    // The launch callbacks and everything queued for a user wait on this, so a failure moves the
+    // session on while the retries carry on.
+    request.repliesOnFirstFailure = YES;
     [request send];
   }
 }
@@ -517,6 +536,7 @@ DefineTeakState(Expired, (@[]));
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
+  if (userProfile == nil) return;
   @synchronized(self) {
     if (self.currentState == [TeakSession Expired]) return;
     self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
@@ -692,6 +712,17 @@ DefineTeakState(Expired, (@[]));
 // operation), so this runs with the session self-lock released — the currentState KVO handler does
 // the one-shot guard + launchData capture under @synchronized(self), then dispatches here off it.
 - (void)dispatchLaunchAttributionEvents:(nonnull TeakLaunchData*)launchData {
+  [TeakSession dispatchRewardNotificationAndDeepLinkEvents:launchData];
+
+  // Always send out an app launch
+  [TeakSession whenUserIdIsReadyRun:^(TeakSession* session) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:TeakPostLaunchSummary
+                                                        object:session
+                                                      userInfo:[launchData to_h]];
+  }];
+}
+
++ (void)dispatchRewardNotificationAndDeepLinkEvents:(nonnull TeakLaunchData*)launchData {
   if ([launchData isKindOfClass:[TeakAttributedLaunchData class]]) {
     TeakAttributedLaunchData* attributedLaunchData = (TeakAttributedLaunchData*)launchData;
 
@@ -703,12 +734,29 @@ DefineTeakState(Expired, (@[]));
 
   // Check for a deep link, and dispatch
   [TeakSession checkLaunchDataForDeepLinkAndDispatchEvents:launchData];
+}
 
-  // Always send out an app launch
+// An identify reply, from a retry or a later identify, can bring a deep link after the launch was
+// dispatched. It's followed if the launch had none to follow, with the reward and notification that come with it if the launch had no
+// attribution, so nothing is claimed twice. The post-launch summary isn't repeated.
+- (void)dispatchLateLaunchData:(nonnull TeakLaunchData*)launchData after:(nonnull TeakLaunchData*)dispatched {
+  BOOL wasAttributed = [dispatched isKindOfClass:[TeakAttributedLaunchData class]];
+  // The links +checkLaunchDataForDeepLinkAndDispatchEvents: follows.
+  BOOL followedLink = wasAttributed ? ((TeakAttributedLaunchData*)dispatched).deepLink != nil : TeakLink_WillHandleDeepLink(dispatched.launchUrl);
+  if (followedLink) {
+    TeakLog_i(@"deep_link.dropped_late", @{});
+    return;
+  }
+
   [TeakSession whenUserIdIsReadyRun:^(TeakSession* session) {
-    [[NSNotificationCenter defaultCenter] postNotificationName:TeakPostLaunchSummary
-                                                        object:session
-                                                      userInfo:[launchData to_h]];
+    // A newer launch has replaced this one.
+    if (session != self) return;
+
+    if (wasAttributed) {
+      [TeakSession checkLaunchDataForDeepLinkAndDispatchEvents:launchData];
+    } else {
+      [TeakSession dispatchRewardNotificationAndDeepLinkEvents:launchData];
+    }
   }];
 }
 
@@ -748,6 +796,12 @@ DefineTeakState(Expired, (@[]));
   @synchronized(currentSessionMutex) {
     // Live activity tokens are registered per user, so the next user must register them again.
     [[TeakLiveActivityTokenCache sharedCache] reset];
+
+    // Property writes still waiting are the outgoing player's, and left queued they'd be applied to the
+    // next one. With no player yet, they're for whoever identifies first.
+    if (currentSession.userId != nil) {
+      [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] removeAllObjects];
+    }
 
     // Hold the outgoing session's own monitor across its teardown. The two -setState: calls below each
     // self-synchronize individually, but only locking the session across the pair keeps another
