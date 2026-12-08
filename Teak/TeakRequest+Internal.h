@@ -44,6 +44,10 @@
 @property (strong, nonatomic, readwrite) TeakBatchConfiguration* _Nonnull batch;
 @property (strong, nonatomic, readwrite) TeakRetryConfiguration* _Nonnull retry;
 @property (nonatomic, readwrite) BOOL blackhole;
+// For a request the launch waits on. Its callback runs on the first failed attempt (no reply, or a
+// 5xx) with that reply instead of waiting out the retry ladder, and runs again only if a retry gets
+// an answer.
+@property (nonatomic) BOOL repliesOnFirstFailure;
 
 @property (strong, nonatomic, readwrite) NSString* _Nonnull method;
 
