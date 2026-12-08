@@ -340,6 +340,23 @@ extern Teak* _teakSharedInstance;
   }), @"the property was dropped");
 }
 
+- (void)testAPropertySetAfterIdentifyGivesUpIsKeptForTheNextIdentify {
+  TeakSession* session = [TeakSession currentSession];
+  TeakRequestSend* identify = [self identifyInFlightFor:session];
+  [self fail:identify];
+  XCTAssertTrue([self waitForTransmits:2]);
+  [self fail:identify];
+  [self spin];
+
+  [[[Teak alloc] init] setStringAttribute:@"5" forKey:@"level"];
+  [session sendUserIdentifier];
+  [self reply:[TeakTransmitRecorder lastTransmit] status:200 payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}];
+
+  XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
+    return [session.userProfile.stringAttributes[@"level"] isEqual:@"5"];
+  }), @"the property was dropped");
+}
+
 - (void)testAFailedIdentifyKeepsTheProfileAlreadyLoaded {
   TeakSession* session = [TeakSession currentSession];
   [session userProfileReceived:@{@"string_attributes" : @{@"level" : @"4"}, @"number_attributes" : @{}, @"context" : @"test-context"}];
