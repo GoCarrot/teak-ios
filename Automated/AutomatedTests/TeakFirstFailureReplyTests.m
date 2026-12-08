@@ -6,6 +6,7 @@
 #import "TeakEvent.h"
 #import "TeakHelpers.h"
 #import "TeakLaunchData.h"
+#import "TeakNotification.h"
 #import "TeakRemoteConfiguration.h"
 #import "TeakRequest+Internal.h"
 #import "TeakSession.h"
@@ -109,6 +110,18 @@ extern Teak* _teakSharedInstance;
 
 - (void)spin {
   [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+}
+
+- (void)installOperationQueue {
+  _teakSharedInstance = [[Teak alloc] init];
+  _teakSharedInstance.operationQueue = [[NSOperationQueue alloc] init];
+  _teakSharedInstance.waitForDeepLink = [[TeakWaitForDeepLink alloc] init];
+  [_teakSharedInstance.waitForDeepLink addToQueue:_teakSharedInstance.operationQueue];
+}
+
+// A /users.json answer whose profile has this "level".
+- (NSDictionary*)profileReplyWithLevel:(id)level {
+  return @{@"user_profile" : @{@"string_attributes" : @{@"level" : level}, @"number_attributes" : @{}, @"context" : @"test-context"}};
 }
 
 - (BOOL)waitForTransmits:(NSUInteger)count {
@@ -264,10 +277,7 @@ extern Teak* _teakSharedInstance;
 #pragma mark - The launch requests
 
 - (void)testSettingsRequestReportsItsFirstFailure {
-  _teakSharedInstance = [[Teak alloc] init];
-  _teakSharedInstance.operationQueue = [[NSOperationQueue alloc] init];
-  _teakSharedInstance.waitForDeepLink = [[TeakWaitForDeepLink alloc] init];
-  [_teakSharedInstance.waitForDeepLink addToQueue:_teakSharedInstance.operationQueue];
+  [self installOperationQueue];
   TeakSession* session = [TeakSessionFixtures mockSessionWithEndpointConfigurations:[self configurationFor:@"/games/test-app-id/settings.json" ladder:@[ @0 ]]];
   TeakRemoteConfiguration* remoteConfiguration = [[TeakRemoteConfiguration alloc] init];
   [remoteConfiguration configureForSession:session];
@@ -314,7 +324,7 @@ extern Teak* _teakSharedInstance;
   XCTAssertEqual(session.currentState, [TeakSession UserIdentified]);
   XCTAssertTrue([self waitForTransmits:2], @"the retry didn't go out");
 
-  [self reply:identify status:200 payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : @"5"}, @"number_attributes" : @{}, @"context" : @"test-context"}}];
+  [self reply:identify status:200 payload:[self profileReplyWithLevel:@"5"]];
 
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
     return [session.userProfile.stringAttributes[@"level"] isEqual:@"5"];
@@ -324,9 +334,9 @@ extern Teak* _teakSharedInstance;
   [[NSNotificationCenter defaultCenter] removeObserver:observer];
 }
 
-// Dispatches a launch from `url`, fails its identify, then answers the retry with `lateLink`.
+// Dispatches `launchData`, fails its identify, then answers the retry with `lateLink`.
 // Returns the routes followed, by name, in order.
-- (NSArray<NSString*>*)routesForLaunchFrom:(NSString*)url thenLateLink:(NSString*)lateLink {
+- (NSArray<NSString*>*)routesForLaunch:(TeakLaunchDataOperation*)launchData thenLateLink:(NSString*)lateLink {
   NSMutableArray<NSString*>* routed = [NSMutableArray array];
   [TeakLink registerRoute:@"/first-failure/:name"
                      name:@""
@@ -337,16 +347,12 @@ extern Teak* _teakSharedInstance;
                       }
                     }];
   TeakSession* session = [TeakSession currentSession];
-  TeakLaunchDataOperation* launchData = url == nil ? [TeakLaunchDataOperation unattributed] : [TeakLaunchDataOperation fromOpenUrl:[NSURL URLWithString:url]];
   [launchData start];
   session.launchDataOperation = launchData;
   TeakRequestSend* identify = [self identifyInFlightFor:session];
   // Routing needs a queue to run on. Set only now, so entering Configured above queued no identify.
   [self spin];
-  _teakSharedInstance = [[Teak alloc] init];
-  _teakSharedInstance.operationQueue = [[NSOperationQueue alloc] init];
-  _teakSharedInstance.waitForDeepLink = [[TeakWaitForDeepLink alloc] init];
-  [_teakSharedInstance.waitForDeepLink addToQueue:_teakSharedInstance.operationQueue];
+  [self installOperationQueue];
 
   [self fail:identify];
   XCTAssertTrue([self waitForTransmits:2]);
@@ -366,7 +372,7 @@ extern Teak* _teakSharedInstance;
 - (void)testALateDeepLinkIsFollowedWhenTheLaunchHadNone {
   NSString* lateLink = [[self linkTo:@"late"] stringByAppendingString:@"?teak_rewardlink_id=1&teak_reward_id=9"];
 
-  NSArray<NSString*>* routed = [self routesForLaunchFrom:nil thenLateLink:lateLink];
+  NSArray<NSString*>* routed = [self routesForLaunch:[TeakLaunchDataOperation unattributed] thenLateLink:lateLink];
 
   XCTAssertEqualObjects(routed, @[ @"late" ]);
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
@@ -375,9 +381,22 @@ extern Teak* _teakSharedInstance;
 }
 
 - (void)testALateDeepLinkIsIgnoredWhenTheLaunchAlreadyFollowedOne {
-  NSArray<NSString*>* routed = [self routesForLaunchFrom:[self linkTo:@"first"] thenLateLink:[self linkTo:@"late"]];
+  TeakLaunchDataOperation* launch = [TeakLaunchDataOperation fromOpenUrl:[NSURL URLWithString:[self linkTo:@"first"]]];
+
+  NSArray<NSString*>* routed = [self routesForLaunch:launch thenLateLink:[self linkTo:@"late"]];
 
   XCTAssertEqualObjects(routed, @[ @"first" ]);
+}
+
+- (void)testALateDeepLinkDoesNotClaimTheLaunchRewardAgain {
+  TeakNotification* notification = [[TeakNotification alloc] initWithDictionary:@{@"teakNotifId" : @"1", @"teakRewardIdStr" : @"8"}];
+  NSString* lateLink = [[self linkTo:@"late"] stringByAppendingString:@"?teak_reward_id=9"];
+
+  NSArray<NSString*>* routed = [self routesForLaunch:[TeakLaunchDataOperation fromPushNotification:notification] thenLateLink:lateLink];
+
+  XCTAssertEqualObjects(routed, @[ @"late" ]);
+  NSArray<NSString*>* endpoints = [[TeakTransmitRecorder transmits] valueForKeyPath:@"request.endpoint"];
+  XCTAssertEqualObjects([endpoints filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF ENDSWITH '/clicks'"]], @[ @"/8/clicks" ]);
 }
 
 - (void)testAPropertySetWhileIdentifyIsRetryingIsKept {
@@ -390,7 +409,7 @@ extern Teak* _teakSharedInstance;
   XCTAssertTrue([self waitForTransmits:2]);
 
   [[[Teak alloc] init] setStringAttribute:@"5" forKey:@"level"];
-  [self reply:identify status:200 payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}];
+  [self reply:identify status:200 payload:[self profileReplyWithLevel:[NSNull null]]];
 
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
     return [session.userProfile.stringAttributes[@"level"] isEqual:@"5"];
@@ -407,7 +426,7 @@ extern Teak* _teakSharedInstance;
 
   [[[Teak alloc] init] setStringAttribute:@"5" forKey:@"level"];
   [session sendUserIdentifier];
-  [self reply:[TeakTransmitRecorder lastTransmit] status:200 payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}];
+  [self reply:[TeakTransmitRecorder lastTransmit] status:200 payload:[self profileReplyWithLevel:[NSNull null]]];
 
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
     return [session.userProfile.stringAttributes[@"level"] isEqual:@"5"];
@@ -426,7 +445,7 @@ extern Teak* _teakSharedInstance;
   [TeakSession setUserId:@"other-player" andEmail:nil andFacebookId:nil];
   TeakSession* next = [TeakSession currentSession];
   XCTAssertNotEqual(next, session);
-  [self reply:[self identifyInFlightFor:next] status:200 payload:@{@"user_profile" : @{@"string_attributes" : @{@"level" : [NSNull null]}, @"number_attributes" : @{}, @"context" : @"test-context"}}];
+  [self reply:[self identifyInFlightFor:next] status:200 payload:[self profileReplyWithLevel:[NSNull null]]];
 
   XCTAssertTrue(TeakTestWaitUntil(5.0, ^BOOL {
     return next.currentState == [TeakSession UserIdentified];

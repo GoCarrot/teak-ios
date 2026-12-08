@@ -156,6 +156,12 @@ static BOOL recordedTransmitsReachNetwork;
   }
 }
 
++ (NSArray<TeakRequestSend*>*)transmits {
+  @synchronized(recordedTransmits) {
+    return [recordedTransmits copy];
+  }
+}
+
 + (TeakRequestSend*)lastTransmit {
   @synchronized(recordedTransmits) {
     return recordedTransmits.lastObject;

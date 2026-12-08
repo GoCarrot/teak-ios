@@ -49,6 +49,9 @@
 
 + (nullable TeakRequestSend*)lastTransmit;
 
+/// Every send transmitted since recording started, in order. A resend appears again.
++ (nonnull NSArray<TeakRequestSend*>*)transmits;
+
 @end
 
 /// Runs the current run loop until `condition` is true or `timeout` passes. Returns the last result.
