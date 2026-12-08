@@ -526,7 +526,6 @@ DefineTeakState(Expired, (@[]));
   }
 }
 
-// Cancels this session's identify if it's still in flight or waiting to retry.
 - (void)cancelPendingIdentify {
   @synchronized(lastIdentifySendMutex) {
     TeakRequestSend* send = lastIdentifySend;
@@ -538,10 +537,6 @@ DefineTeakState(Expired, (@[]));
 // session expired and was replaced. An expired session gets no profile: the profile holds the session,
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
-//
-// The reply's profile replaces the one before it. The old one's pending update still goes out, but
-// the new one takes over its send, so the new one's first send cancels it rather than let it land
-// after with older values.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
   TeakUserProfile* replaced = nil;
   TeakUserProfile* replacement = nil;

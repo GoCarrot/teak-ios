@@ -98,7 +98,7 @@ extern NSString* const currentSessionMutex;
                 });
 }
 
-// Profile changes wait for something to send them, rather than a batch timer.
+// Profile changes wait for something to send them; the batch timer never fires during a test.
 - (void)configureEndpointsFor:(TeakSession*)session {
   if (self.configuredRemoteConfiguration == nil) {
     self.configuredRemoteConfiguration = session.remoteConfiguration;
@@ -171,6 +171,7 @@ extern NSString* const currentSessionMutex;
   XCTAssertFalse(TeakTestWaitUntil(0.5, ^BOOL {
     return first.retries > 0;
   }), @"the superseded identify went back on the ladder");
+  XCTAssertNotEqual(session.currentState, [TeakSession UserIdentified], @"the superseded identify's failure was handled as a reply");
 }
 
 // A superseded identify that was in flight and gets a good reply still reaches the session.

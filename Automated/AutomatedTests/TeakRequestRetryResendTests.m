@@ -639,8 +639,8 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
   send.firstSendTime -= (uint64_t)(seconds * NSEC_PER_SEC * timebase.denom / timebase.numer);
 }
 
-// A failure past the age limit isn't retried: it ends the send right away, rather than after
-// waiting out a rung, and the callback gets the reply.
+// A failure past the age limit isn't retried: it ends the send at once, and the callback gets
+// the reply.
 - (void)testFailurePastTheAgeLimitIsNotRetried {
   __block NSUInteger callbacks = 0;
   TeakRequest* request = [self makeCallbackRequestWithLadder:@[ @5 ] callback:^(NSDictionary* reply) { callbacks++; }];

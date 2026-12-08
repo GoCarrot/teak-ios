@@ -12,7 +12,7 @@
 // Lets the server tell which of two overlapping sends is newer: 1 for the first payload, +1 for each
 // after. A retry resends the frozen send, so it keeps its number. Only touched on operationQueue.
 @property (nonatomic) NSUInteger profileSeq;
-// Set by -retire. Only touched on operationQueue.
+// Set by -handOffTo:. Only touched on operationQueue.
 @property (nonatomic) BOOL retired;
 @end
 

@@ -509,15 +509,17 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
                                     self.payload];
 }
 
-// The end of a send that won't be retried: its last reply goes to the callback. A cancelled send's
-// reply is the cancellation, not the server's answer, and its caller has moved on, so it gets none.
+// The end of a send that won't be retried: its last reply goes to the callback. Checks for a cancel
+// itself because a send that expires while waiting to retry gets here after a hop between queues,
+// and can be cancelled on the way.
 - (void)finishSend:(TeakRequestSend*)send withPayload:(NSDictionary*)payload response:(NSHTTPURLResponse*)response error:(NSError*)error expired:(BOOL)expired {
+  if (send.cancelled) return;
+
   BOOL failed = expired || [TeakRequest isNoResponseFailure:response error:error] || response.statusCode >= 500;
-  if (failed && !send.cancelled) {
+  if (failed) {
     // Nothing left to retry with, so this failure is dropped.
     TeakLog_e(expired ? @"request.retry.expired" : @"request.retry.exhausted", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
   }
-  if (send.cancelled) return;
 
   // Check to see if the response has a 'report_client_error' key
   if (payload[@"report_client_error"] != nil &&
@@ -574,7 +576,6 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
         BOOL retry;
         // Under the send's lock, so -supersede either sees it waiting to retry or marks it first.
         @synchronized(send) {
-          // A cancelled send's reply, or a superseded one's failure, ends it: no retry, no callback.
           dropped = send.cancelled || (send.superseded && isFailure);
           retry = !dropped && isFailure && !isExpired && send.retries < [self.retry.times count];
           if (retry) send.waitingToRetry = YES;
@@ -617,6 +618,9 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
           // No retry, so this is the send's last reply. Set first so a callback that raises
           // still finishes it.
           finished = YES;
+          if (dropped && !send.cancelled) {
+            TeakLog_i(@"request.send.superseded", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
+          }
           if (!dropped) [self finishSend:send withPayload:payload response:response error:error expired:(isFailure && isExpired)];
         }
       }
