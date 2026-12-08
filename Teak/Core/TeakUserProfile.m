@@ -130,14 +130,20 @@
   return YES;
 }
 
-- (void)retire {
+- (void)handOffTo:(TeakUserProfile*)replacement {
+  // Behind any change already queued for this profile, so the send carries it, and ahead of any
+  // queued after, which are ignored.
   dispatch_async([Teak operationQueue], ^{
     self.retired = YES;
-    if (self.scheduledBlock != nil) {
-      dispatch_block_cancel(self.scheduledBlock);
-      self.scheduledBlock = nil;
+  });
+  [self sendWithCompletionHandler:nil];
+  dispatch_async([Teak operationQueue], ^{
+    if (replacement.currentSend == nil) {
+      replacement.currentSend = self.currentSend;
+    } else {
+      // The replacement has already sent, so this one would land after it with older values.
+      [self.currentSend cancel];
     }
-    [self.currentSend cancel];
   });
 }
 

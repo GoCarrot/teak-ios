@@ -44,8 +44,9 @@ NSString* const currentSessionMutex = @"TeakCurrentSessionMutex";
 static NSString* const deviceConfigurationObserverMutex = @"io.teak.sdk.deviceConfigurationObserverMutex";
 
 // The latest /users.json send, across sessions, while it's in flight or waiting to retry. Only the
-// latest identify is current: an older one landing after it would hand the game the wrong player's
-// data, so a new identify, or its session expiring, cancels it. Leaf lock.
+// latest identify is current: an older one's retry landing after it would hand the game the wrong
+// player's data, so a new identify cancels it if it's waiting to retry, and its session expiring
+// cancels it outright. Leaf lock.
 static __weak TeakRequestSend* lastIdentifySend;
 static NSString* const lastIdentifySendMutex = @"io.teak.sdk.lastIdentifySendMutex";
 
@@ -515,9 +516,13 @@ DefineTeakState(Expired, (@[]));
                                                   }];
 
     @synchronized(lastIdentifySendMutex) {
-      [lastIdentifySend cancel];
-      [request send];
-      lastIdentifySend = request.currentSend;
+      TeakRequestSend* previous = lastIdentifySend;
+      if ([request send]) {
+        lastIdentifySend = request.currentSend;
+        // An attempt in flight is left to land: it may count the launch, and it goes out before
+        // this one. One waiting to retry has already failed once, and its resend would land after.
+        [previous cancelIfWaitingToRetry];
+      }
     }
   }
 }
@@ -535,8 +540,9 @@ DefineTeakState(Expired, (@[]));
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
 //
-// The reply's profile replaces the one before it, so the old one's pending update and send are
-// dropped rather than left to land after the new one's under the old write_epoch.
+// The reply's profile replaces the one before it. The old one's pending update still goes out, but
+// the new one takes over its send, so the new one's first send cancels it rather than let it land
+// after with older values.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
   TeakUserProfile* replaced = nil;
   @synchronized(self) {
@@ -544,7 +550,7 @@ DefineTeakState(Expired, (@[]));
     replaced = self.userProfile;
     self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
   }
-  [replaced retire];
+  [replaced handOffTo:self.userProfile];
 }
 
 - (void)sendHeartbeat {

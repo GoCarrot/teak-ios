@@ -16,13 +16,15 @@ extern const NSTimeInterval TeakRequestMaxRetryAge;
 @property (strong, nonatomic) NSDate* _Nullable sendDate;
 // A retry is scheduled only from the reply to the attempt before it, so attempts never overlap.
 @property (nonatomic) NSUInteger retries;
-// mach_continuous_time() when -send put it on the wire the first time, 0 until then. That clock keeps counting while the
-// app is suspended and ignores changes to the device's date.
+// mach_continuous_time() when it was first put on the wire, 0 until then. That clock keeps
+// counting while the app is suspended and ignores changes to the device's date.
 @property (atomic) uint64_t firstSendTime;
 // Seconds since the first attempt, 0 before it.
 @property (nonatomic, readonly) NSTimeInterval age;
 // The reply to the last failed attempt, handed to the callback if the send ends while waiting to retry.
 @property (atomic, strong) NSDictionary* _Nullable lastReplyPayload;
+// YES from a failed attempt until its retry goes out. Guarded by @synchronized(self).
+@property (nonatomic) BOOL waitingToRetry;
 // Set by -cancel. A cancelled send is never transmitted again, so a retry still waiting to fire
 // is a no-op, and a reply to it is not retried.
 @property (atomic, readonly) BOOL cancelled;
@@ -33,6 +35,9 @@ extern const NSTimeInterval TeakRequestMaxRetryAge;
 // Cancels the attempt in flight and stops any retry still waiting to fire. Cancelling the task
 // alone wouldn't reach those: a retry is a block on a timer, not a task.
 - (void)cancel;
+// Cancels the send only if it's waiting to retry, not while an attempt is in flight. Returns
+// whether it cancelled.
+- (BOOL)cancelIfWaitingToRetry;
 // Runs `completionHandler` once the send is done, or right away if it already is. Runs once per send
 // whatever ends it, unlike the request's callback, which only runs for a reply.
 - (void)addCompletionHandler:(nullable dispatch_block_t)completionHandler;
