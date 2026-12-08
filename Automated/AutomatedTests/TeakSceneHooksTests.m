@@ -12,7 +12,7 @@ extern Teak* _teakSharedInstance;
 
 @interface TeakSceneHooks (Discovery)
 + (void)hookSceneDelegatesInManifest:(NSDictionary*)manifest;
-+ (void)installForAppDelegateClass:(Class)appDelegateClass hostHandlesUserActivity:(BOOL)hostHandlesUserActivity;
++ (void)installForAppDelegateClass:(Class)appDelegateClass;
 @end
 
 @interface Teak (SceneHooksTesting)
@@ -71,7 +71,7 @@ static void DiscoverSceneDelegateClass(Class sceneDelegateClass) {
     return configuration;
   });
   class_addMethod(appDelegateClass, @selector(application:configurationForConnectingSceneSession:options:), configIMP, "@@:@@@");
-  [TeakSceneHooks installForAppDelegateClass:appDelegateClass hostHandlesUserActivity:NO];
+  [TeakSceneHooks installForAppDelegateClass:appDelegateClass];
   [[[appDelegateClass alloc] init] application:[UIApplication sharedApplication]
        configurationForConnectingSceneSession:mock([UISceneSession class])
                                       options:mock([UISceneConnectionOptions class])];
@@ -131,7 +131,7 @@ static void DiscoverSceneDelegateClass(Class sceneDelegateClass) {
   });
   class_addMethod(appDelegateClass, @selector(application:configurationForConnectingSceneSession:options:), configIMP, "@@:@@@");
 
-  [TeakSceneHooks installForAppDelegateClass:appDelegateClass hostHandlesUserActivity:NO];
+  [TeakSceneHooks installForAppDelegateClass:appDelegateClass];
 
   // Nothing is hooked until UIKit asks the app delegate which configuration to use.
   NSURL* before = [NSURL URLWithString:@"teak1234://before"];
@@ -157,7 +157,7 @@ static void DiscoverSceneDelegateClass(Class sceneDelegateClass) {
 
 // A relaunch restores the scene session the app delegate configured earlier; UIKit doesn't ask again.
 - (void)testRestoredSessionDelegateClassIsHookedAtLaunch {
-  [TeakSceneHooks installForAppDelegateClass:nil hostHandlesUserActivity:NO];
+  [TeakSceneHooks installForAppDelegateClass:nil];
   Class sceneDelegateClass = MakeClass(@"RestoredSceneDelegate", [UIResponder class]);
   UISceneConfiguration* configuration = [UISceneConfiguration configurationWithName:@"Restored" sessionRole:UIWindowSceneSessionRoleApplication];
   configuration.delegateClass = sceneDelegateClass;
@@ -258,23 +258,16 @@ static void DiscoverSceneDelegateClass(Class sceneDelegateClass) {
   [verifyCount(_teak, times(1)) application:anything() openURL:url sourceApplication:anything() annotation:anything()];
 }
 
-- (void)testContinueUserActivityNotAddedWhenHostAppDelegateHandlesIt {
-  Class sceneDelegateClass = MakeClass(@"HostActivitySceneDelegate", [UIResponder class]);
-  Class appDelegateClass = MakeClass(@"HostActivityAppDelegate", [UIResponder class]);
-  IMP configIMP = imp_implementationWithBlock(^UISceneConfiguration*(id _self, UIApplication* app, UISceneSession* session, UISceneConnectionOptions* options) {
-    UISceneConfiguration* configuration = [UISceneConfiguration configurationWithName:@"Runtime" sessionRole:UIWindowSceneSessionRoleApplication];
-    configuration.delegateClass = sceneDelegateClass;
-    return configuration;
-  });
-  class_addMethod(appDelegateClass, @selector(application:configurationForConnectingSceneSession:options:), configIMP, "@@:@@@");
+// UIKit doesn't fall back to the app delegate's application:continueUserActivity:restorationHandler:
+// in scene apps, so a scene delegate passed to swizzleInto: gets scene:continueUserActivity: too.
+- (void)testSwizzleIntoAddsContinueUserActivity {
+  Class klass = MakeClass(@"SwizzledActivitySceneDelegate", [UIResponder class]);
+  [TeakSceneHooks swizzleInto:klass];
+  XCTAssertTrue([klass instancesRespondToSelector:@selector(scene:continueUserActivity:)]);
 
-  [TeakSceneHooks installForAppDelegateClass:appDelegateClass hostHandlesUserActivity:YES];
-  [[[appDelegateClass alloc] init] application:[UIApplication sharedApplication]
-       configurationForConnectingSceneSession:mock([UISceneSession class])
-                                      options:mock([UISceneConnectionOptions class])];
-
-  XCTAssertFalse([sceneDelegateClass instancesRespondToSelector:@selector(scene:continueUserActivity:)]);
-  XCTAssertTrue([sceneDelegateClass instancesRespondToSelector:@selector(scene:openURLContexts:)]);
+  NSUserActivity* activity = [[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
+  [[[klass alloc] init] scene:mock([UIScene class]) continueUserActivity:activity];
+  [verifyCount(_teak, times(1)) application:anything() continueUserActivity:activity restorationHandler:anything()];
 }
 
 // Unity 6 names UnityScene in the manifest and implements all three link methods itself.
