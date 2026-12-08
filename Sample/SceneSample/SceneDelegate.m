@@ -19,12 +19,13 @@
 static NSInteger sBecameActive = 0;
 static NSInteger sResignedActive = 0;
 static NSInteger sDeepLinks = 0;
+static NSInteger sLinksReceived = 0;
 static NSString* sLastDeepLink = @"none";
 static NSString* const SceneSampleStatusChanged = @"SceneSampleStatusChanged";
 
 static NSString* SceneSampleStatusText(void) {
-  return [NSString stringWithFormat:@"Teak lifecycle: active %ld, resign %ld\nTeak deep links: %ld\nLast: %@",
-                                    (long)sBecameActive, (long)sResignedActive, (long)sDeepLinks, sLastDeepLink];
+  return [NSString stringWithFormat:@"Teak lifecycle: active %ld, resign %ld\nTeak links received: %ld\nTeak deep links: %ld\nLast: %@",
+                                    (long)sBecameActive, (long)sResignedActive, (long)sLinksReceived, (long)sDeepLinks, sLastDeepLink];
 }
 
 void SceneSampleInstallStatus(void) {
@@ -36,6 +37,8 @@ void SceneSampleInstallStatus(void) {
         if ([callback isEqualToString:@"applicationDidBecomeActive:"]) sBecameActive++;
         else if ([callback isEqualToString:@"applicationWillResignActive:"]) sResignedActive++;
         else return;
+      } else if ([event isEqualToString:@"deep_link.request.send"]) {
+        sLinksReceived++;
       } else if ([event isEqualToString:@"deep_link.handled"]) {
         sDeepLinks++;
         sLastDeepLink = data[@"url"] ?: @"?";
