@@ -473,6 +473,8 @@ When a custom-scheme URL opens your app while it's running, whether your own han
 
 Universal links and URLs that launch the app are always passed on to your handlers.
 
+In a scene-based app, a universal link opened while the app is running arrives only in `scene:continueUserActivity:` on your scene delegate. UIKit doesn't call your app delegate's `application:continueUserActivity:restorationHandler:` for it, so handle universal links in the scene delegate.
+
 === Using Deep Links
 
 A Deep Link route may be added to any notification or email in the xref:ROOT:user-guide:page$notifications.adoc#_link_destination["Advanced", window=_blank] section when setting up a Message or Link. We recommend documenting what routes are implemented and how to use them, with examples, for your marketing team to add to notifications, emails, and links.
