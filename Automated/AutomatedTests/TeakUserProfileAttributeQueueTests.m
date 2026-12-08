@@ -3,7 +3,7 @@
 #import "TeakUserProfile.h"
 #import <Teak/Teak.h>
 
-// setAttribute:forKey:inDictionary: must touch the attribute dictionary + firstSetTime
+// -setAttribute: must touch the attribute dictionary + firstSetTime
 // only on the serial operationQueue. The pre-fix code read the dict and stamped
 // firstSetTime synchronously on the caller's default-qos queue while the write ran on
 // the serial queue — a concurrent read/write of the NSMutableDictionary (use-after-free).

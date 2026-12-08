@@ -117,7 +117,7 @@
 // update pending it waits on the send still in flight or waiting to retry, which carries the last
 // update, or runs right away if there's none.
 - (BOOL)sendWithCompletionHandler:(dispatch_block_t)completionHandler {
-  // Hop onto the serial operationQueue that setAttribute:forKey:inDictionary: mutates the
+  // Hop onto the serial operationQueue that -applyAttribute: mutates the
   // attribute dictionaries on, so these reads are never concurrent with those writes.
   dispatch_async([Teak operationQueue], ^{
     // No scheduledBlock means no pending update
