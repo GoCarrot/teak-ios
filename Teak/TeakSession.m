@@ -535,8 +535,6 @@ DefineTeakState(Expired, (@[]));
 // session expired and was replaced. An expired session gets no profile: the profile holds the session,
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
-//
-// A failed identify carries no profile, so it neither replaces a loaded one nor installs an empty one.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
   if (userProfile == nil) return;
   @synchronized(self) {
@@ -714,6 +712,17 @@ DefineTeakState(Expired, (@[]));
 // operation), so this runs with the session self-lock released — the currentState KVO handler does
 // the one-shot guard + launchData capture under @synchronized(self), then dispatches here off it.
 - (void)dispatchLaunchAttributionEvents:(nonnull TeakLaunchData*)launchData {
+  [TeakSession dispatchRewardNotificationAndDeepLinkEvents:launchData];
+
+  // Always send out an app launch
+  [TeakSession whenUserIdIsReadyRun:^(TeakSession* session) {
+    [[NSNotificationCenter defaultCenter] postNotificationName:TeakPostLaunchSummary
+                                                        object:session
+                                                      userInfo:[launchData to_h]];
+  }];
+}
+
++ (void)dispatchRewardNotificationAndDeepLinkEvents:(nonnull TeakLaunchData*)launchData {
   if ([launchData isKindOfClass:[TeakAttributedLaunchData class]]) {
     TeakAttributedLaunchData* attributedLaunchData = (TeakAttributedLaunchData*)launchData;
 
@@ -725,17 +734,10 @@ DefineTeakState(Expired, (@[]));
 
   // Check for a deep link, and dispatch
   [TeakSession checkLaunchDataForDeepLinkAndDispatchEvents:launchData];
-
-  // Always send out an app launch
-  [TeakSession whenUserIdIsReadyRun:^(TeakSession* session) {
-    [[NSNotificationCenter defaultCenter] postNotificationName:TeakPostLaunchSummary
-                                                        object:session
-                                                      userInfo:[launchData to_h]];
-  }];
 }
 
-// A retried identify can bring a deep link after the launch was dispatched. It's followed if the launch
-// had none to follow, with the reward and notification that come with it if the launch had no
+// An identify reply, from a retry or a later identify, can bring a deep link after the launch was
+// dispatched. It's followed if the launch had none to follow, with the reward and notification that come with it if the launch had no
 // attribution, so nothing is claimed twice. The post-launch summary isn't repeated.
 - (void)dispatchLateLaunchData:(nonnull TeakLaunchData*)launchData after:(nonnull TeakLaunchData*)dispatched {
   BOOL wasAttributed = [dispatched isKindOfClass:[TeakAttributedLaunchData class]];
@@ -750,12 +752,11 @@ DefineTeakState(Expired, (@[]));
     // A newer launch has replaced this one.
     if (session != self) return;
 
-    if (!wasAttributed && [launchData isKindOfClass:[TeakAttributedLaunchData class]]) {
-      TeakAttributedLaunchData* attributedLaunchData = (TeakAttributedLaunchData*)launchData;
-      [TeakSession checkLaunchDataForRewardAndDispatchEvents:attributedLaunchData];
-      [TeakSession checkLaunchDataForNotificationAndDispatchEvents:attributedLaunchData];
+    if (wasAttributed) {
+      [TeakSession checkLaunchDataForDeepLinkAndDispatchEvents:launchData];
+    } else {
+      [TeakSession dispatchRewardNotificationAndDeepLinkEvents:launchData];
     }
-    [TeakSession checkLaunchDataForDeepLinkAndDispatchEvents:launchData];
   }];
 }
 
