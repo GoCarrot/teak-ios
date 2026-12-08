@@ -81,7 +81,8 @@ void SceneSampleAttachStatus(UIWindow* window) {
 @implementation SceneDelegate
 
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)connectionOptions {
-  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s)", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count);
+  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s), scene continueUserActivity: %@", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count,
+        [self respondsToSelector:@selector(scene:continueUserActivity:)] ? @"YES" : @"NO");
   SceneSampleAttachStatus(self.window);
 }
 
@@ -90,7 +91,8 @@ void SceneSampleAttachStatus(UIWindow* window) {
 @implementation RuntimeSceneDelegate
 
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)connectionOptions {
-  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s)", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count);
+  NSLog(@"SceneSample: %@ willConnect, %lu launch URL(s), scene continueUserActivity: %@", NSStringFromClass([self class]), (unsigned long)connectionOptions.URLContexts.count,
+        [self respondsToSelector:@selector(scene:continueUserActivity:)] ? @"YES" : @"NO");
   if (self.window == nil) {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene*)scene];
     self.window.rootViewController = [[UIStoryboard storyboardWithName:@"Main" bundle:nil] instantiateInitialViewController];
