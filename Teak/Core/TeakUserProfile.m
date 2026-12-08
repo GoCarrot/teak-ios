@@ -12,6 +12,8 @@
 // Lets the server tell which of two overlapping sends is newer: 1 for the first payload, +1 for each
 // after. A retry resends the frozen send, so it keeps its number. Only touched on operationQueue.
 @property (nonatomic) NSUInteger profileSeq;
+// Set by -handOffTo:. Only touched on operationQueue.
+@property (nonatomic) BOOL retired;
 @end
 
 @implementation TeakUserProfile
@@ -40,7 +42,7 @@
   // dict on the caller's queue while the writer mutates it here is a use-after-free.
   dispatch_async([Teak operationQueue], ^{
     // Future-Pat: *only* check vs nil here, not NSNull. NSNull is fine.
-    if (dictionary[key] == nil) {
+    if (self.retired || dictionary[key] == nil) {
       return;
     }
 
@@ -126,6 +128,23 @@
     }
   });
   return YES;
+}
+
+- (void)handOffTo:(TeakUserProfile*)replacement {
+  // Behind any change already queued for this profile, so the send carries it, and ahead of any
+  // queued after, which are ignored.
+  dispatch_async([Teak operationQueue], ^{
+    self.retired = YES;
+  });
+  [self sendWithCompletionHandler:nil];
+  dispatch_async([Teak operationQueue], ^{
+    if (replacement.currentSend == nil) {
+      replacement.currentSend = self.currentSend;
+    } else {
+      // The replacement has already sent, so this one would land after it with older values.
+      [self.currentSend cancel];
+    }
+  });
 }
 
 @end

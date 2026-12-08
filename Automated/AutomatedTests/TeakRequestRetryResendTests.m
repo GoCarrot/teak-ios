@@ -1,4 +1,5 @@
 #import <XCTest/XCTest.h>
+#import <mach/mach_time.h>
 #import <objc/runtime.h>
 
 #import "TeakRequest+Internal.h"
@@ -620,4 +621,80 @@ static NSMutableArray<NSDate*>* retryTest_transmitDates;
   }
 }
 
+#pragma mark - Retry age limit
+
+- (TeakRequest*)makeCallbackRequestWithLadder:(NSArray*)times callback:(TeakRequestResponse)callback {
+  NSDictionary* ladder = @{@"retry" : @{@"times" : times, @"jitter" : @0}};
+  return [TeakRequest requestWithSession:[TeakSessionFixtures mockSessionWithEndpointConfigurations:@{@"gocarrot.com" : @{@"/me/other" : ladder}}]
+                             forEndpoint:@"/me/other"
+                             withPayload:@{}
+                                  method:TeakRequest_POST
+                                callback:callback];
+}
+
+// Moves the send's first attempt `seconds` into the past.
+- (void)backdate:(TeakRequestSend*)send by:(NSTimeInterval)seconds {
+  mach_timebase_info_data_t timebase;
+  mach_timebase_info(&timebase);
+  send.firstSendTime -= (uint64_t)(seconds * NSEC_PER_SEC * timebase.denom / timebase.numer);
+}
+
+// A failure past the age limit isn't retried: it ends the send at once, and the callback gets
+// the reply.
+- (void)testFailurePastTheAgeLimitIsNotRetried {
+  __block NSUInteger callbacks = 0;
+  TeakRequest* request = [self makeCallbackRequestWithLadder:@[ @5 ] callback:^(NSDictionary* reply) { callbacks++; }];
+  [request send];
+  XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
+  [self backdate:[self transmitsFor:request].firstObject by:TeakRequestMaxRetryAge + 1];
+
+  [self deliver:request status:503 error:nil];
+
+  XCTAssertTrue(TeakTestWaitUntil(1.0, ^BOOL {
+    return callbacks == 1;
+  }), @"the send waited for a retry past the age limit");
+  XCTAssertEqual([self transmitsFor:request].count, 1u);
+}
+
+// A retry already waiting when the limit passes (say, frozen while the app was suspended) doesn't
+// go out. The send ends as an exhausted one would: one callback, with the last failed reply.
+- (void)testPendingRetryPastTheAgeLimitIsDropped {
+  __block NSUInteger callbacks = 0;
+  __block NSDictionary* lastReply = nil;
+  TeakRequest* request = [self makeCallbackRequestWithLadder:@[ @0.5 ] callback:^(NSDictionary* reply) {
+    callbacks++;
+    lastReply = reply;
+  }];
+  [request send];
+  XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
+  TeakRequestSend* send = [self transmitsFor:request].firstObject;
+  [request response:[self responseWithStatus:503] payload:@{@"marker" : @"last"} withError:nil forSend:send];
+  [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+  XCTAssertEqual(callbacks, 0u, @"the retry wasn't scheduled");
+  [self backdate:send by:TeakRequestMaxRetryAge + 1];
+
+  [self waitForTransmits:NSUIntegerMax of:request timeout:1.0];
+  XCTAssertEqual([self transmitsFor:request].count, 1u, @"an expired retry went out");
+  XCTAssertEqual(callbacks, 1u);
+  XCTAssertEqualObjects(lastReply[@"marker"], @"last");
+}
+
+#pragma mark - Cancelled sends
+
+// The reply to a cancelled send is the cancellation; its caller has moved on, so the callback doesn't run.
+- (void)testCancelledSendDoesNotRunTheCallback {
+  __block NSUInteger callbacks = 0;
+  TeakRequest* request = [self makeCallbackRequestWithLadder:@[ @0 ] callback:^(NSDictionary* reply) { callbacks++; }];
+  [request send];
+  XCTAssertEqual([self waitForTransmits:1 of:request timeout:3.0], 1u);
+  TeakRequestSend* send = [self transmitsFor:request].firstObject;
+  [send cancel];
+
+  [self deliver:request status:0 error:[self urlError:NSURLErrorCancelled]];
+  [self settledTransmitsOf:request];
+
+  XCTAssertEqual(callbacks, 0u, @"a cancelled send ran its callback");
+}
+
 @end
+

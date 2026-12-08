@@ -11,11 +11,14 @@
 #import "TeakKVOHelpers.h"
 
 #include <CommonCrypto/CommonHMAC.h>
+#include <mach/mach_time.h>
 
 #define _(_id) TeakValueOrNSNull(_id)
 
 NSString* _Nonnull const TeakRequest_POST = @"POST";
 NSString* _Nonnull const TeakRequest_DELETE = @"DELETE";
+
+const NSTimeInterval TeakRequestMaxRetryAge = 240.0;
 
 extern NSDictionary* TeakVersionDict;
 extern void TeakAssignPayloadToRequest(NSString* method, NSMutableURLRequest* request, NSDictionary* payload);
@@ -160,6 +163,18 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
   return self;
 }
 
+- (NSTimeInterval)age {
+  uint64_t firstSendTime = self.firstSendTime;
+  if (firstSendTime == 0) return 0;
+  static mach_timebase_info_data_t timebase;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    mach_timebase_info(&timebase);
+  });
+  uint64_t elapsed = mach_continuous_time() - firstSendTime;
+  return (double)elapsed * timebase.numer / timebase.denom / NSEC_PER_SEC;
+}
+
 - (void)cancel {
   BOOL firstCancel;
   @synchronized(self) {
@@ -172,6 +187,17 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
   }
   // A send cancelled while waiting to retry never gets another reply, so it's done now.
   [self finish];
+}
+
+- (void)supersede {
+  BOOL cancelNow;
+  @synchronized(self) {
+    // Nothing can transmit it once this is seen: a retry clears waitingToRetry under this lock
+    // before it transmits, and transmitting checks cancelled under it too.
+    cancelNow = self.waitingToRetry;
+    if (!cancelNow) _superseded = YES;
+  }
+  if (cancelNow) [self cancel];
 }
 
 - (void)addCompletionHandler:(dispatch_block_t)completionHandler {
@@ -428,6 +454,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     self.currentSend = send;
 
     teak_log_breadcrumb(@"request.send.constructed");
+    send.firstSendTime = mach_continuous_time();
     transmitted = [self transmitSend:send];
   }
   teak_catch_report;
@@ -482,6 +509,38 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
                                     self.payload];
 }
 
+// The end of a send that won't be retried: its last reply goes to the callback. Checks for a cancel
+// itself because a send that expires while waiting to retry gets here after a hop between queues,
+// and can be cancelled on the way.
+- (void)finishSend:(TeakRequestSend*)send withPayload:(NSDictionary*)payload response:(NSHTTPURLResponse*)response error:(NSError*)error expired:(BOOL)expired {
+  if (send.cancelled) return;
+
+  BOOL failed = expired || [TeakRequest isNoResponseFailure:response error:error] || response.statusCode >= 500;
+  if (failed) {
+    // Nothing left to retry with, so this failure is dropped.
+    TeakLog_e(expired ? @"request.retry.expired" : @"request.retry.exhausted", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
+  }
+
+  // Check to see if the response has a 'report_client_error' key
+  if (payload[@"report_client_error"] != nil &&
+      payload[@"report_client_error"] != [NSNull null]) {
+
+    // Catch and toss exceptions, we don't want to prevent the callback from happening
+    @try {
+      // We are going to get a 'message' key and optionally a 'title' key
+      NSDictionary* clientError = payload[@"report_client_error"];
+      NSString* title = [TeakRequest titleForClientError:clientError];
+
+      [[Teak sharedInstance].integrationChecker reportError:clientError[@"message"] forCategory:title];
+    } @finally {
+    }
+  }
+
+  if (self.callback) {
+    self.callback(payload ?: @{});
+  }
+}
+
 - (void)response:(NSHTTPURLResponse*)response payload:(NSDictionary*)payload withError:(NSError*)error forSend:(TeakRequestSend*)send {
   teak_try {
     NSMutableDictionary* h = [NSMutableDictionary dictionaryWithDictionary:[send to_h]];
@@ -511,10 +570,18 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
       BOOL finished = NO;
       teak_try {
         BOOL isNoResponse = [TeakRequest isNoResponseFailure:response error:error];
-        // A reply to a send that was cancelled doesn't get a retry.
-        BOOL isCancelled = send.cancelled;
+        BOOL isFailure = isNoResponse || response.statusCode >= 500;
+        BOOL isExpired = send.age > TeakRequestMaxRetryAge;
+        BOOL dropped;
+        BOOL retry;
+        // Under the send's lock, so -supersede either sees it waiting to retry or marks it first.
+        @synchronized(send) {
+          dropped = send.cancelled || (send.superseded && isFailure);
+          retry = !dropped && isFailure && !isExpired && send.retries < [self.retry.times count];
+          if (retry) send.waitingToRetry = YES;
+        }
 
-        if (!isCancelled && (isNoResponse || response.statusCode >= 500) && send.retries < [self.retry.times count]) {
+        if (retry) {
           // A request that got no HTTP reply (a timeout, a dropped connection, a pooled
           // socket the OS closed while the app was backgrounded) or a 5xx reply climbs the
           // retry ladder. A resend carries the same request id, so a server
@@ -524,39 +591,37 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
           if (delay < 0.0f) delay = 0.0f;
 
           send.retries++;
+          send.lastReplyPayload = payload;
           TeakLog_i(@"request.retry", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
 
           dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC);
           dispatch_after(delayTime, dispatch_get_main_queue(), ^{
-            if (!send.cancelled && ![self transmitSend:send]) [send finish];
+            @synchronized(send) {
+              if (send.cancelled) return;
+              send.waitingToRetry = NO;
+            }
+            // The wait can outlast the server's dedupe window, e.g. across a suspend. Past it, a
+            // resend could be handled twice, so end it here the way a last failed reply would.
+            if (send.age > TeakRequestMaxRetryAge) {
+              dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                teak_try {
+                  [self finishSend:send withPayload:send.lastReplyPayload response:nil error:nil expired:YES];
+                }
+                teak_catch_report;
+                [send finish];
+              });
+            } else if (![self transmitSend:send]) {
+              [send finish];
+            }
           });
         } else {
           // No retry, so this is the send's last reply. Set first so a callback that raises
           // still finishes it.
           finished = YES;
-          if (!isCancelled && (isNoResponse || response.statusCode >= 500)) {
-            // Nothing left to retry with, so this failure is dropped.
-            TeakLog_e(@"request.retry.exhausted", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
+          if (dropped && !send.cancelled) {
+            TeakLog_i(@"request.send.superseded", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
           }
-
-          // Check to see if the response has a 'report_client_error' key
-          if (payload[@"report_client_error"] != nil &&
-              payload[@"report_client_error"] != [NSNull null]) {
-
-            // Catch and toss exceptions, we don't want to prevent the callback from happening
-            @try {
-              // We are going to get a 'message' key and optionally a 'title' key
-              NSDictionary* clientError = payload[@"report_client_error"];
-              NSString* title = [TeakRequest titleForClientError:clientError];
-
-              [[Teak sharedInstance].integrationChecker reportError:clientError[@"message"] forCategory:title];
-            } @finally {
-            }
-          }
-
-          if (self.callback) {
-            self.callback(payload);
-          }
+          if (!dropped) [self finishSend:send withPayload:payload response:response error:error expired:(isFailure && isExpired)];
         }
       }
       teak_catch_report;

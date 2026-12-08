@@ -1,5 +1,9 @@
 #import "TeakRequest.h"
 
+// How long after its first attempt a send may still be retried, in seconds. The server dedupes a
+// request_id for five minutes; this leaves room for the last attempt's own trip.
+extern const NSTimeInterval TeakRequestMaxRetryAge;
+
 // One logical send of a request, frozen when -send runs. A retry resends this, so it goes out
 // with the same request_id and bytes however the request has changed since.
 @interface TeakRequestSend : NSObject
@@ -12,6 +16,17 @@
 @property (strong, nonatomic) NSDate* _Nullable sendDate;
 // A retry is scheduled only from the reply to the attempt before it, so attempts never overlap.
 @property (nonatomic) NSUInteger retries;
+// mach_continuous_time() when it was first put on the wire, 0 until then. That clock keeps
+// counting while the app is suspended and ignores changes to the device's date.
+@property (atomic) uint64_t firstSendTime;
+// Seconds since the first attempt, 0 before it.
+@property (nonatomic, readonly) NSTimeInterval age;
+// The reply to the last failed attempt, handed to the callback if the send ends while waiting to retry.
+@property (atomic, strong) NSDictionary* _Nullable lastReplyPayload;
+// YES from a failed attempt until its retry goes out. Guarded by @synchronized(self).
+@property (nonatomic) BOOL waitingToRetry;
+// Set by -supersede on a send in flight. Guarded by @synchronized(self).
+@property (nonatomic, readonly) BOOL superseded;
 // Set by -cancel. A cancelled send is never transmitted again, so a retry still waiting to fire
 // is a no-op, and a reply to it is not retried.
 @property (atomic, readonly) BOOL cancelled;
@@ -22,6 +37,9 @@
 // Cancels the attempt in flight and stops any retry still waiting to fire. Cancelling the task
 // alone wouldn't reach those: a retry is a block on a timer, not a task.
 - (void)cancel;
+// For a send a newer one replaces. Waiting to retry, it's cancelled. In flight, the attempt is left
+// to land; a good reply still reaches the callback, but a failure ends the send like a cancel.
+- (void)supersede;
 // Runs `completionHandler` once the send is done, or right away if it already is. Runs once per send
 // whatever ends it, unlike the request's callback, which only runs for a reply.
 - (void)addCompletionHandler:(nullable dispatch_block_t)completionHandler;
