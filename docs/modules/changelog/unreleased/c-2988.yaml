@@ -1,0 +1,2 @@
+enhancement:
+  - "A launch no longer waits for request retries. When the settings or identify request fails, your launch callbacks arrive after that first attempt, and Teak keeps retrying in the background. If a retry succeeds, ``TeakConfigurationData`` or ``TeakUserData`` is posted again with the real values, and player properties set in the meantime are sent."

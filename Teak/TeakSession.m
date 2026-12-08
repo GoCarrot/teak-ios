@@ -508,6 +508,9 @@ DefineTeakState(Expired, (@[]));
                                                     }
                                                   }];
 
+    // The launch callbacks and everything queued for a user wait on this, so a failure moves the
+    // session on while the retries carry on.
+    request.repliesOnFirstFailure = YES;
     [request send];
   }
 }
@@ -516,10 +519,20 @@ DefineTeakState(Expired, (@[]));
 // session expired and was replaced. An expired session gets no profile: the profile holds the session,
 // so attaching one would keep alive a session that expiry means to release. Expired is set under this
 // same lock, so a reply can't slip in between the check and the transition.
+//
+// A failed identify carries no profile. It keeps the one already loaded, or, with none, gets one that
+// holds the game's writes for the reply that does load it. currentSessionMutex, which a property write
+// holds while it picks the profile and queues itself, keeps a write from falling between the swap and
+// the handover.
 - (void)userProfileReceived:(nullable NSDictionary*)userProfile {
-  @synchronized(self) {
-    if (self.currentState == [TeakSession Expired]) return;
-    self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
+  @synchronized(currentSessionMutex) {
+    @synchronized(self) {
+      if (self.currentState == [TeakSession Expired]) return;
+      TeakUserProfile* previous = self.userProfile;
+      if (userProfile == nil && previous != nil) return;
+      self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
+      [self.userProfile takeHeldWritesFrom:previous];
+    }
   }
 }
 

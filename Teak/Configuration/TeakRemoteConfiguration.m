@@ -4,7 +4,7 @@
 #import "Teak+Internal.h"
 #import "TeakAppConfiguration.h"
 #import "TeakLink.h"
-#import "TeakRequest.h"
+#import "TeakRequest+Internal.h"
 #import "TeakSession.h"
 #import "TeakChannelCategory.h"
 #import "TeakHelpers.h"
@@ -177,6 +177,8 @@ static const NSTimeInterval kDefaultRequestTimeoutInterval = 60.0;
 
                                                     [RemoteConfigurationEvent remoteConfigurationReady:self deviceConfiguration:session.deviceConfiguration];
                                                   }];
+    // The session waits on this to identify, so it goes on with the defaults if this fails.
+    request.repliesOnFirstFailure = YES;
     [request send];
   }];
 

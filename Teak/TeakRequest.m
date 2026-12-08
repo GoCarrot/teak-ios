@@ -510,11 +510,20 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
       BOOL finished = NO;
       teak_try {
-        BOOL isNoResponse = [TeakRequest isNoResponseFailure:response error:error];
+        BOOL isFailure = [TeakRequest isNoResponseFailure:response error:error] || response.statusCode >= 500;
         // A reply to a send that was cancelled doesn't get a retry.
         BOOL isCancelled = send.cancelled;
 
-        if (!isCancelled && (isNoResponse || response.statusCode >= 500) && send.retries < [self.retry.times count]) {
+        if (!isCancelled && isFailure && send.retries < [self.retry.times count]) {
+          // Before the retry is scheduled, so its answer can't get to the callback ahead of this
+          // failure. In its own try, so a callback that raises doesn't cost the retry.
+          if (self.repliesOnFirstFailure && send.retries == 0 && self.callback) {
+            teak_try {
+              self.callback(payload);
+            }
+            teak_catch_report;
+          }
+
           // A request that got no HTTP reply (a timeout, a dropped connection, a pooled
           // socket the OS closed while the app was backgrounded) or a 5xx reply climbs the
           // retry ladder. A resend carries the same request id, so a server
@@ -534,7 +543,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
           // No retry, so this is the send's last reply. Set first so a callback that raises
           // still finishes it.
           finished = YES;
-          if (!isCancelled && (isNoResponse || response.statusCode >= 500)) {
+          if (!isCancelled && isFailure) {
             // Nothing left to retry with, so this failure is dropped.
             TeakLog_e(@"request.retry.exhausted", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
           }
@@ -554,7 +563,9 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
             }
           }
 
-          if (self.callback) {
+          // A callback that has already heard this send fail only hears an answer after that.
+          BOOL alreadyReported = self.repliesOnFirstFailure && send.retries > 0 && (isFailure || isCancelled);
+          if (self.callback && !alreadyReported) {
             self.callback(payload);
           }
         }
