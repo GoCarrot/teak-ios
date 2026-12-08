@@ -29,12 +29,27 @@ static BOOL SceneSampleAppDelegateContinueUserActivity(id self, SEL _cmd, UIAppl
   return NO;
 }
 
+// -SceneSampleLogURLContexts YES gives the scene delegate a scene:openURLContexts: that only logs, to
+// show which entry point a link arrived on.
+static void SceneSampleLogURLContexts(id self, SEL _cmd, UIScene* scene, NSSet<UIOpenURLContext*>* contexts) API_AVAILABLE(ios(13.0)) {
+  for (UIOpenURLContext* context in contexts) {
+    NSLog(@"SceneSample: scene openURLContexts %@", context.URL);
+  }
+}
+
 int main(int argc, char* argv[]) {
   @autoreleasepool {
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"SceneSampleAppDelegateActivity"]) {
       SEL sel = @selector(application:continueUserActivity:restorationHandler:);
       const char* types = protocol_getMethodDescription(@protocol(UIApplicationDelegate), sel, NO, YES).types;
       class_addMethod([AppDelegate class], sel, (IMP)SceneSampleAppDelegateContinueUserActivity, types);
+    }
+    if (@available(iOS 13, *)) {
+      if ([[NSUserDefaults standardUserDefaults] boolForKey:@"SceneSampleLogURLContexts"]) {
+        SEL sel = @selector(scene:openURLContexts:);
+        const char* types = protocol_getMethodDescription(@protocol(UISceneDelegate), sel, NO, YES).types;
+        class_addMethod([SceneDelegate class], sel, (IMP)SceneSampleLogURLContexts, types);
+      }
     }
 
     // Step 2:
