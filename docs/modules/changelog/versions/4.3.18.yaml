@@ -3,7 +3,7 @@ new:
 upgrade_note:
   - "The minimum iOS version is now 11.0, matching the CocoaPods spec and the docs. The prebuilt ``Teak.xcframework`` was previously stamped for iOS 9.0."
 enhancement:
-  - "Requests to the Teak API that get no reply (a timeout, a dropped connection) or a server error are now retried. Identify, player property and event requests are retried up to three times, after about 2, 10 and 30 seconds. Other requests are retried once, after about 2 seconds. A call that reports a result reports the failure after the last retry."
+  - "Requests to the Teak API that get no reply (a timeout, a dropped connection) or a server error are now retried. Identify, player property and event requests are retried on the schedule Teak serves for them, currently up to three times, after about 2, 10 and 30 seconds. Other requests are retried once, after about 2 seconds. A call that reports a result reports the failure after the last retry."
   - "Requests now use the request timeout Teak serves for your game, 60 seconds by default. Requests sent before the game's settings arrive use 60 seconds."
   - "The SDK is now built with Xcode 16.4."
   - "Corrected the API docs for ``TeakNotification.teakNotifId``, which is an id or a JSON-encoded array of ids, and for ``scheduleNotificationForCreative:secondsFromNow:personalizationData:``, where the creative must already exist."
