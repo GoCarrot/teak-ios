@@ -1,0 +1,2 @@
+upgrade_note:
+  - "The minimum Xcode version is now 15.4. If you build with an earlier Xcode, upgrade to 15.4 or later."
