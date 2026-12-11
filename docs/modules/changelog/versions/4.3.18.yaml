@@ -3,6 +3,7 @@ new:
   - "Added ``UIOpenURLContext.teakHandled``, which is YES for the URLs Teak handled, in ``scene:openURLContexts:`` and ``scene:willConnectToSession:options:``."
 upgrade_note:
   - "The minimum iOS version is now 11.0; the prebuilt ``Teak.xcframework`` was previously stamped for iOS 9.0. If your app's deployment target is below 11.0, raise it to 11.0."
+  - "The minimum Xcode version is now 15.4."
   - "If your app uses a UIKit scene delegate, Teak now handles the links your delegate receives, and your delegate still gets every URL. Use ``teakHandled`` to skip the custom-scheme URLs Teak handled."
 enhancement:
   - "Identify, player property, event, purchase, reward claim, notification scheduling and canceling, channel and category state, email deletion, live activity and session requests are now retried when they get no reply (a timeout, a dropped connection) or a server error. Identify, player property and event requests are retried on the schedule Teak serves for them, currently up to three times, after about 2, 10 and 30 seconds. The others are retried once, after about 2 seconds. A call that reports a result reports the failure after the last retry. Notification receipt and expansion reports are still sent only once."
