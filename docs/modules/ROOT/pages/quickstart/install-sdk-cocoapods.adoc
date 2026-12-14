@@ -7,4 +7,4 @@ To move from CocoaPods to the Swift Package Manager:
 . Remove `pod 'Teak'` and `pod 'Teak/Extension'` from your Podfile, then run `pod install`.
 . Add the Swift package. Follow steps 1 to 3 of xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Adding the SDK and Rich Push Extensions] to add the package and the *Teak* and *Teak Extension* libraries to your app target.
 . Link *Teak Extension* to your notification service extension target and your notification content extension target. Select each target, then *Build Phases* → *Link Binary With Libraries* → *+*.
-. In the files of both extension targets, make sure you `import TeakExtension`.
+. In the files of both extension targets, replace any `import Teak` with `import TeakExtension`.
