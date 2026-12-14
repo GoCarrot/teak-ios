@@ -15,6 +15,11 @@
 // identified session without a real one.
 extern TeakSession* currentSession;
 extern NSString* const currentSessionMutex;
+extern Teak* _teakSharedInstance;
+
+@interface Teak (TeakOperationTests)
+@property (strong, nonatomic) NSOperationQueue* operationQueue;
+@end
 
 @interface TeakSession (TeakOperationTests)
 + (NSMutableArray*)whenUserIdIsReadyRunBlocks;
@@ -117,6 +122,33 @@ static NSUInteger TeakTestThreadCount(void) {
   TeakOperationResult* (^result)(void) = ^{ return [[TeakOperationResult alloc] initWithStatus:@"ok" andErrors:nil]; };
   [self assertOperationDeallocates:^{ return [TeakOperation withResult:result()]; } run:YES];
   [self assertOperationDeallocates:^{ return [TeakOperation withResult:result()]; } run:NO];
+}
+
+- (void)testWithBlockDeallocates {
+  TeakOperationResult* (^result)(void) = ^{ return [[TeakOperationResult alloc] initWithStatus:@"ok" andErrors:nil]; };
+  [self assertOperationDeallocates:^{
+    return [TeakOperation withBlock:^(void (^completion)(id)) {
+      completion(result());
+    }];
+  }
+                               run:YES];
+}
+
+// Runs the block operations end to end: a fetch, then a removal that waits on the same queue.
+- (void)testRemoveAllDeliveredNotificationsFinishesWithResult {
+  Teak* savedSharedInstance = _teakSharedInstance;
+  Teak* teak = [[Teak alloc] init];
+  teak.operationQueue = [[NSOperationQueue alloc] init];
+  _teakSharedInstance = teak;
+
+  TeakOperation* op = [teak removeAllDeliveredNotifications];
+  [self waitUntilFinished:op];
+  TeakOperationDeliveredNotificationsResult* result = (TeakOperationDeliveredNotificationsResult*)op.result;
+  XCTAssertTrue([result isKindOfClass:[TeakOperationDeliveredNotificationsResult class]]);
+  XCTAssertFalse(result.error);
+  XCTAssertNotNil(result.notifications);
+
+  _teakSharedInstance = savedSharedInstance;
 }
 
 // Not run: running an endpoint operation waits on a live session.
