@@ -1,48 +1,10 @@
-= Adding the SDK and Rich Push Extensions
-:page-pagination:
+= CocoaPods
 
-An example application with the Teak SDK integrated using CocoaPods is available at https://github.com/GoCarrot/TeakCocoaPodsExample
+CocoaPods isn't supported. The last Teak pod is 4.3.17 (2026-07-22). Teak 4.3.18 and later aren't on CocoaPods. Install them with the Swift Package Manager.
 
-. Add the Teak pod.
-+
-In your Podfile add
-+
-```
-pod 'Teak'
-```
-+
-to your primary target, then run `pod install`.
-+
-. Open Xcode and select your project to view the list of targets.
+To move from CocoaPods to the Swift Package Manager:
 
-include::ios::page$quickstart/partials/add-service-extension.adoc[]
-
-. Add the Teak/Extension pod to your TeakNotificationService target.
-+
-In your Podfile add
-+
-```
-target 'TeakNotificationService' do
-  use_frameworks!
-
-  pod 'Teak/Extension'
-end
-```
-+
-Run `pod install`
-+
-include::ios::page$quickstart/partials/add-content-extension.adoc[]
-
-. Add the Teak/Extension pod to your TeakNotificationContent target.
-+
-In your Podfile add
-+
-```
-target 'TeakNotificationContent' do
-  use_frameworks!
-
-  pod 'Teak/Extension'
-end
-```
-+
-Run `pod install`
+. Remove `pod 'Teak'` and `pod 'Teak/Extension'` from your Podfile, then run `pod install`.
+. Add the Swift package. Follow steps 1 to 3 of xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Adding the SDK and Rich Push Extensions] to add the package and the *Teak* and *Teak Extension* libraries to your app target.
+. Link *Teak Extension* to your notification service extension target and your notification content extension target. Select each target, then *Build Phases* → *Link Binary With Libraries* → *+*.
+. In the files of both extension targets, replace any `import Teak` with `import TeakExtension`.

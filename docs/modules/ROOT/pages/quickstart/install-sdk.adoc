@@ -28,13 +28,11 @@ Set the *Identifier* to *Teak*
 Set the *URL Schemes* to *teakYOUR_APP_ID*, where *YOUR_APP_ID* should be the Teak App ID for your game on the Teak Dashboard.
 +
 Set the *Role* to *Viewer*
++
 image::quickstart/url-scheme.png[]
 
 == Add the Teak SDK to a SwiftUI Application
 
-The Teak SDK can be added as a Swift Package or through https://cocoapods.org/[CocoaPods]. We recommend using the Swift Package Manager if you are not already using CocoaPods.
+Teak installs with the Swift Package Manager. Continue with xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Adding the SDK and Rich Push Extensions].
 
-Continue with
-
-- xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Swift Package Manager]
-- xref:ios::page$quickstart/install-sdk-cocoapods.adoc[CocoaPods]
+Moving from CocoaPods? See xref:ios::page$quickstart/install-sdk-cocoapods.adoc[CocoaPods].
