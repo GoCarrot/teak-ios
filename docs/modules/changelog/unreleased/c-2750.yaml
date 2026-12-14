@@ -1,2 +1,0 @@
-enhancement:
-  - "A request that gets no reply (a timeout, a dropped connection) or a server error is now retried once, after about 2 seconds. A call that reports a result reports the failure after the retry."
