@@ -42,15 +42,14 @@ extern NSString* const currentSessionMutex;
 // ThreadSanitizer-only serialization guards (the attribute-dict test and the ProductRequest
 // active-requests test) that need the sanitizer to see the race at all, and a lock-inversion deadlock
 // guard (the UserIdentified-transition test) that forces an AB-BA interleaving and catches the hang
-// with a watchdog rather than any data-race signal. All run every commit, just on different lanes:
-// the `test` lane skips this whole class to keep the fast per-commit signal quick — the crash repros
-// are too slow (200k iterations) for it, and the serialization tests need TSan anyway. The
-// `test_race` lane runs all of them, every commit, with ThreadSanitizer attached for the tests that
-// need it, and additionally gates tagged-build releases.
+// with a watchdog rather than any data-race signal. The `test` lane skips this whole class to keep
+// the fast per-commit signal quick — the crash repros are too slow (200k iterations) for it, and the
+// serialization tests need TSan anyway. The `test_race` lane runs all of them, with ThreadSanitizer
+// attached for the tests that need it, on develop and as a gate on tagged-build releases.
 //
 // The atomic properties with plain-object pointees (logListener, onComplete, userProfile,
-// additionalData, the channel statuses, stateChain, launchDataOperation) are guarded by deterministic snapshot checks in
-// AtomicPropertySnapshotTests.m instead, which the fast lane runs.
+// additionalData, the channel statuses, stateChain, launchDataOperation) are guarded by
+// deterministic snapshot checks in AtomicPropertySnapshotTests.m instead, which the fast lane runs.
 //
 // See Automated/RACE_TESTING.md for the race-testing methodology — which detector catches which race
 // class, and why some classes (e.g. lock-inversion deadlocks) carry no in-process data-race signal

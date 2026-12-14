@@ -118,7 +118,7 @@ platform :ios do
         # RaceTripwireTests is the race regression guard: its crash repros run hundreds of thousands of
         # iterations and several of its tests carry signal only under a sanitizer, so it's excluded from
         # this fast (non-TSan) lane to keep it a quick green signal; the `test_race` lane runs it under
-        # TSan on every commit.
+        # TSan on develop and on tagged builds.
         skip_testing: ['AutomatedTests/RaceTripwireTests'],
         output_directory: 'test_output/automated',
         output_files: 'results.xml',
