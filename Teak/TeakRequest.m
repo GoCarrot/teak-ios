@@ -12,17 +12,6 @@
 #import "TeakKVOHelpers.h"
 
 #include <CommonCrypto/CommonHMAC.h>
-#include <sys/errno.h>
-
-// Delay before retrying a request that failed with a socket-closed transport
-// error. Matches TeakLog.m's TeakLogSender delayInSeconds, which retries the
-// same underlying OS behavior on its own NSURLSession — tune both together.
-static const NSTimeInterval TeakRequestSocketErrorRetryDelay = 1.5;
-
-// How many times a socket-closed transport error gets retried. The stop
-// policy lives here so the call site doesn't need to know the limit —
-// raising it later is a one-line change.
-const NSUInteger TeakRequestMaxSocketRetries = 1;
 
 #define _(_id) TeakValueOrNSNull(_id)
 
@@ -80,12 +69,13 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 @end
 
 @implementation TeakRetryConfiguration
+// The retries for an endpoint the server's settings don't give any. Settings can turn them off
+// for an endpoint with an empty `times`.
 - (TeakRetryConfiguration*)init {
   self = [super init];
   if (self) {
-    self.jitter = 0.0f;
-    self.times = @[];
-    self.retryIndex = 0;
+    self.jitter = 2.0f;
+    self.times = @[ @2 ];
   }
   return self;
 }
@@ -95,6 +85,108 @@ NSString* Teak_StringToSign(NSString* method, NSString* path, NSDictionary* payl
 
 @interface TeakRequestURLDelegate : NSObject <NSURLSessionTaskDelegate, NSURLSessionDataDelegate>
 @property (strong, nonatomic) NSMutableDictionary* responseData;
+@end
+
+///// TeakRequestSend impl
+
+@interface TeakRequestSend () {
+  // Run in order once the send is done. Guarded by @synchronized(self).
+  NSMutableArray<dispatch_block_t>* _completionHandlers;
+  // YES once the send is done: its last reply has been handled, it was cancelled, or it never
+  // reached the network. Guarded by @synchronized(self).
+  BOOL _finished;
+}
+// Marks the send done and runs its completion handlers.
+- (void)finish;
+@end
+
+@implementation TeakRequestSend
+
+- (instancetype)initWithRequest:(TeakRequest*)request {
+  self = [super init];
+  if (self) {
+    _request = request;
+    _requestId = [TeakRequest generateRequestId];
+
+    // The server dedupes on request_id where it supports it.
+    NSMutableDictionary* payload = [request.payload mutableCopy];
+    payload[@"request_id"] = _requestId;
+    _payload = payload;
+
+    NSString* apiKey = request.session.appConfiguration.apiKey;
+    _stringToSign = Teak_StringToSign(request.method, request.endpoint, payload, request.hostname, apiKey);
+    _signature = Teak_SignString(_stringToSign, apiKey);
+
+    NSMutableURLRequest* urlRequest = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://%@%@", request.hostname, request.endpoint]]];
+    // Read per send, so retries pick up the latest settings. Unset keeps the 60s URLRequest default.
+    NSTimeInterval timeout = request.session.remoteConfiguration.requestTimeoutInterval;
+    if (timeout > 0) urlRequest.timeoutInterval = timeout;
+    TeakAssignPayloadToRequest(request.method, urlRequest, payload);
+    [urlRequest setValue:[NSString stringWithFormat:@"TeakV2-HMAC-SHA256 Signature=%@", _signature] forHTTPHeaderField:@"Authorization"];
+    _urlRequest = urlRequest;
+  }
+  return self;
+}
+
+- (void)cancel {
+  BOOL firstCancel;
+  @synchronized(self) {
+    firstCancel = !_cancelled;
+    _cancelled = YES;
+    [self.task cancel];
+  }
+  if (firstCancel) {
+    TeakLog_i(@"request.send.cancelled", [self to_h]);
+  }
+  // A send cancelled while waiting to retry never gets another reply, so it's done now.
+  [self finish];
+}
+
+- (void)addCompletionHandler:(dispatch_block_t)completionHandler {
+  if (completionHandler == nil) return;
+  BOOL runNow = NO;
+  @synchronized(self) {
+    if (_finished) {
+      runNow = YES;
+    } else {
+      if (_completionHandlers == nil) _completionHandlers = [[NSMutableArray alloc] init];
+      [_completionHandlers addObject:[completionHandler copy]];
+    }
+  }
+  if (runNow) completionHandler();
+}
+
+- (NSArray<dispatch_block_t>*)takeCompletionHandlers {
+  @synchronized(self) {
+    NSArray<dispatch_block_t>* completionHandlers = _completionHandlers ?: @[];
+    _completionHandlers = nil;
+    return completionHandlers;
+  }
+}
+
+- (void)finish {
+  NSArray<dispatch_block_t>* completionHandlers;
+  @synchronized(self) {
+    _finished = YES;
+    completionHandlers = _completionHandlers;
+    _completionHandlers = nil;
+  }
+  // Outside the lock: a completion handler may call into UIKit or take other locks.
+  for (dispatch_block_t completionHandler in completionHandlers) {
+    completionHandler();
+  }
+}
+
+- (NSDictionary*)to_h {
+  return @{
+    @"request_id" : self.requestId,
+    @"hostname" : self.request.hostname == nil ? [NSNull null] : self.request.hostname,
+    @"endpoint" : self.request.endpoint,
+    @"payload" : self.payload,
+    @"session" : self.request.session.sessionId
+  };
+}
+
 @end
 
 ///// TeakRequest impl
@@ -148,21 +240,31 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
   return @"Configuration Error";
 }
 
-+ (BOOL)isRetryableSocketError:(NSError*)error {
-  if (error == nil) return NO;
-  if ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == ECONNABORTED) return YES;
-
-  NSError* underlying = error.userInfo[NSUnderlyingErrorKey];
-  if ([underlying isKindOfClass:[NSError class]] &&
-      [underlying.domain isEqualToString:NSPOSIXErrorDomain] && underlying.code == ECONNABORTED) {
-    return YES;
-  }
-
-  return NO;
++ (BOOL)isNoResponseFailure:(NSHTTPURLResponse*)response error:(NSError*)error {
+  if (response != nil || error == nil) return NO;
+  return !([error.domain isEqualToString:NSURLErrorDomain] && error.code == NSURLErrorCancelled);
 }
 
-+ (BOOL)shouldRetrySocketError:(NSError*)error retryCount:(NSUInteger)retryCount {
-  return [TeakRequest isRetryableSocketError:error] && retryCount < TeakRequestMaxSocketRetries;
+// The send's log fields plus how the attempt failed: the status of a reply, or the domain and
+// code of the error that stood in for one.
++ (NSDictionary*)retryLogDictionaryForSend:(TeakRequestSend*)send response:(NSHTTPURLResponse*)response error:(NSError*)error {
+  NSMutableDictionary* h = [NSMutableDictionary dictionaryWithDictionary:[send to_h]];
+  if (response != nil) {
+    h[@"status"] = @(response.statusCode);
+  } else if (error != nil) {
+    h[@"error_domain"] = error.domain;
+    h[@"error_code"] = @(error.code);
+  }
+  return h;
+}
+
++ (NSString*)generateRequestId {
+  CFUUIDRef theUUID = CFUUIDCreate(NULL);
+  CFStringRef string = CFUUIDCreateString(NULL, theUUID);
+  CFRelease(theUUID);
+  NSString* requestId = [(__bridge NSString*)string stringByReplacingOccurrencesOfString:@"-" withString:@""];
+  CFRelease(string);
+  return requestId;
 }
 
 + (NSMutableDictionary*)requestsInFlight {
@@ -192,22 +294,16 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 - (TeakRequest*)initWithSession:(nonnull TeakSession*)session forHostname:(nonnull NSString*)hostname withEndpoint:(nonnull NSString*)endpoint withPayload:(nonnull NSDictionary*)payload method:(nonnull NSString*)method callback:(nullable TeakRequestResponse)callback addCommonPayload:(BOOL)addCommonToPayload {
   self = [super init];
   if (self) {
-    CFUUIDRef theUUID = CFUUIDCreate(NULL);
-    CFStringRef string = CFUUIDCreateString(NULL, theUUID);
-    CFRelease(theUUID);
-    self.requestId = [(__bridge NSString*)string stringByReplacingOccurrencesOfString:@"-" withString:@""];
-    CFRelease(string);
     self.endpoint = endpoint;
     self.callback = callback;
     self.hostname = hostname;
     self.session = session;
 
-    // Default configuration - Send imediately, no batching, no retry
+    // Default configuration - Send imediately, no batching, default retry
     self.retry = [[TeakRetryConfiguration alloc] init];
     self.batch = [[TeakBatchConfiguration alloc] init];
     self.blackhole = NO;
     self.method = method;
-    self.socketErrorRetryCount = 0;
 
     @try {
       // Assign configuration
@@ -257,10 +353,6 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
           payloadWithCommon[@"api_key"] = self.session.userId;
         }
 
-        // The server dedupes on request_id where it supports it. Retries resend
-        // this same request object, so they carry the same id.
-        payloadWithCommon[@"request_id"] = self.requestId;
-
         // Future-Pat: save the transmission bytes
         if (!self.session.appConfiguration.isProduction) {
           payloadWithCommon[@"debug"] = [NSNumber numberWithBool:YES];
@@ -275,44 +367,78 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
   return self;
 }
 
-- (nonnull NSString*)stringToSign {
-  return Teak_StringToSign(self.method, self.endpoint, self.payload, self.hostname, self.session.appConfiguration.apiKey);
+- (BOOL)send {
+  return [self sendWithCompletionHandler:nil];
 }
 
-- (nonnull NSString*)sig {
-  return Teak_SignString([self stringToSign], self.session.appConfiguration.apiKey);
+- (BOOL)sendWithCompletionHandler:(dispatch_block_t)completionHandler {
+  return [self sendWithCompletionHandlers:completionHandler == nil ? @[] : @[ completionHandler ]];
 }
 
-- (void)send {
-  if (self.blackhole) return;
-
-  teak_try {
-    NSMutableURLRequest* request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://%@%@", self.hostname, self.endpoint]]];
-    TeakAssignPayloadToRequest(self.method, request, self.payload);
-    [request setValue:[NSString stringWithFormat:@"TeakV2-HMAC-SHA256 Signature=%@", self.sig] forHTTPHeaderField:@"Authorization"];
-    teak_log_breadcrumb(@"request.send.constructed");
-
-    NSURLSessionDataTask* dataTask = [[TeakRequest sharedURLSession] dataTaskWithRequest:request];
-    @synchronized(TeakRequestsInFlightMutex) {
-      [TeakRequest requestsInFlight][@(dataTask.taskIdentifier)] = self;
+- (BOOL)sendWithCompletionHandlers:(NSArray<dispatch_block_t>*)completionHandlers {
+  if (self.blackhole) {
+    TeakLog_i(@"request.blackholed", @{@"endpoint" : _(self.endpoint)});
+    for (dispatch_block_t completionHandler in completionHandlers) {
+      completionHandler();
     }
-    self.sendDate = [NSDate date];
-    [dataTask resume];
+    return NO;
+  }
 
-    TeakLog_i(@"request.send", [self to_h]);
-    teak_log_breadcrumb(@"request.send.sent");
+  BOOL transmitted = NO;
+  TeakRequestSend* send = nil;
+  teak_try {
+    // Each send is a new logical request: its own request_id, and its own copy of
+    // the payload as it stands now.
+    send = [[TeakRequestSend alloc] initWithRequest:self];
+    for (dispatch_block_t completionHandler in completionHandlers) {
+      [send addCompletionHandler:completionHandler];
+    }
+    self.currentSend = send;
+
+    teak_log_breadcrumb(@"request.send.constructed");
+    transmitted = [self transmitSend:send];
   }
   teak_catch_report;
+
+  // Nothing is in flight, so no reply will finish it.
+  if (!transmitted) {
+    if (send != nil) {
+      [send finish];
+    } else {
+      for (dispatch_block_t completionHandler in completionHandlers) {
+        completionHandler();
+      }
+    }
+  }
+  return transmitted;
 }
 
-- (NSDictionary*)to_h {
-  return @{
-    @"request_id" : self.requestId,
-    @"hostname" : self.hostname == nil ? [NSNull null] : self.hostname,
-    @"endpoint" : self.endpoint,
-    @"payload" : self.payload,
-    @"session" : self.session.sessionId
-  };
+- (BOOL)transmitSend:(TeakRequestSend*)send {
+  BOOL transmitted = NO;
+  teak_try {
+    NSURLSessionDataTask* dataTask = [[TeakRequest sharedURLSession] dataTaskWithRequest:send.urlRequest];
+    // Under the send's lock so that cancelling it either finds this task to cancel or comes
+    // first, in which case nothing is transmitted.
+    @synchronized(send) {
+      if (!send.cancelled) {
+        send.task = dataTask;
+        @synchronized(TeakRequestsInFlightMutex) {
+          [TeakRequest requestsInFlight][@(dataTask.taskIdentifier)] = send;
+        }
+        send.sendDate = [NSDate date];
+        [dataTask resume];
+        // Set before anything else can raise: once the task is resumed, the reply reaches the callback.
+        transmitted = YES;
+      }
+    }
+
+    if (transmitted) {
+      TeakLog_i(@"request.send", [send to_h]);
+      teak_log_breadcrumb(@"request.send.sent");
+    }
+  }
+  teak_catch_report;
+  return transmitted;
 }
 
 - (NSString*)description {
@@ -324,11 +450,11 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
                                     self.payload];
 }
 
-- (void)response:(NSHTTPURLResponse*)response payload:(NSDictionary*)payload withError:(NSError*)error {
+- (void)response:(NSHTTPURLResponse*)response payload:(NSDictionary*)payload withError:(NSError*)error forSend:(TeakRequestSend*)send {
   teak_try {
-    NSMutableDictionary* h = [NSMutableDictionary dictionaryWithDictionary:[self to_h]];
+    NSMutableDictionary* h = [NSMutableDictionary dictionaryWithDictionary:[send to_h]];
 
-    h[@"response_time"] = [NSNumber numberWithDouble:[self.sendDate timeIntervalSinceNow] * -1000.0];
+    h[@"response_time"] = [NSNumber numberWithDouble:[send.sendDate timeIntervalSinceNow] * -1000.0];
     h[@"payload"] = payload;
     h[@"response_headers"] = response.allHeaderFields;
     TeakLog_i(@"request.reply", h);
@@ -337,51 +463,48 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
 
     if (response.statusCode == 403 || errorMetadata) {
       @try {
-        NSString* clientSignedString = [self stringToSign];
+        NSString* clientSignedString = send.stringToSign;
         NSString* serverSignedString = errorMetadata ? errorMetadata : payload[@"string_to_sign"];
 
         TeakLog_e(@"request.error.signature", @{
           @"client" : clientSignedString,
           @"server" : _(serverSignedString),
-          @"client_signature" : [self sig]
+          @"client_signature" : send.signature
         });
       } @finally {
       }
     }
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+      BOOL finished = NO;
       teak_try {
-        BOOL isSocketError = [TeakRequest isRetryableSocketError:error];
+        BOOL isNoResponse = [TeakRequest isNoResponseFailure:response error:error];
+        // A reply to a send that was cancelled doesn't get a retry.
+        BOOL isCancelled = send.cancelled;
 
-        if ([TeakRequest shouldRetrySocketError:error retryCount:self.socketErrorRetryCount]) {
-          // The OS can close a pooled connection's socket while the app is
-          // backgrounded and fail to reopen it on the next request; retry
-          // once after a short delay rather than surfacing an empty reply.
-          // Checked ahead of the server-configured retry ladder below since
-          // it's a distinct failure class (transport, not HTTP) — a request
-          // with configured retry times still gets this one stacked on top.
-          self.socketErrorRetryCount++;
-          TeakLog_i(@"request.retry.socket_error", [self to_h]);
-
-          dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, TeakRequestSocketErrorRetryDelay * NSEC_PER_SEC);
-          dispatch_after(delayTime, dispatch_get_main_queue(), ^{
-            [self send];
-          });
-        } else if ((response == nil || response.statusCode >= 500) && self.retry.retryIndex < [self.retry.times count]) {
-          // Retry with delay + jitter
+        if (!isCancelled && (isNoResponse || response.statusCode >= 500) && send.retries < [self.retry.times count]) {
+          // A request that got no HTTP reply (a timeout, a dropped connection, a pooled
+          // socket the OS closed while the app was backgrounded) or a 5xx reply climbs the
+          // retry ladder. A resend carries the same request id, so a server
+          // that dedupes on it can tell it from a new request.
           float jitter = (drand48() * 2.0 - 1.0) * self.retry.jitter;
-          float delay = [self.retry.times[self.retry.retryIndex] floatValue] + jitter;
+          float delay = [self.retry.times[send.retries] floatValue] + jitter;
           if (delay < 0.0f) delay = 0.0f;
 
-          self.retry.retryIndex++;
+          send.retries++;
+          TeakLog_i(@"request.retry", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
 
           dispatch_time_t delayTime = dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC);
           dispatch_after(delayTime, dispatch_get_main_queue(), ^{
-            [self send];
+            if (!send.cancelled && ![self transmitSend:send]) [send finish];
           });
         } else {
-          if (isSocketError) {
-            TeakLog_e(@"request.retry.socket_error.exhausted", [self to_h]);
+          // No retry, so this is the send's last reply. Set first so a callback that raises
+          // still finishes it.
+          finished = YES;
+          if (!isCancelled && (isNoResponse || response.statusCode >= 500)) {
+            // Nothing left to retry with, so this failure is dropped.
+            TeakLog_e(@"request.retry.exhausted", [TeakRequest retryLogDictionaryForSend:send response:response error:error]);
           }
 
           // Check to see if the response has a 'report_client_error' key
@@ -405,6 +528,7 @@ NSString* TeakRequestsInFlightMutex = @"io.teak.sdk.requestsInFlightMutex";
         }
       }
       teak_catch_report;
+      if (finished) [send finish];
     });
   }
   teak_catch_report;
@@ -419,18 +543,23 @@ static NSString* TeakTrackEventBatchedRequestMutex = @"io.teak.sdk.trackEventBat
 @implementation TeakTrackEventBatchedRequest
 
 - (TeakBatchedRequest*)initWithSession:(nonnull TeakSession*)session {
+  // The callback is stored on the batch, so it holds the batch weakly. Whatever invokes it already
+  // holds the batch: the response handler's block captures the request.
+  __weak TeakTrackEventBatchedRequest* weakSelf = self;
   self = [super initWithSession:session
                     forHostname:kTeakHostname
                    withEndpoint:@"/me/events"
                     withPayload:@{}
                          method:TeakRequest_POST
                        callback:^(NSDictionary* reply) {
+                         TeakTrackEventBatchedRequest* batch = weakSelf;
+
                          // Snapshot under the same lock -addRequestIntoBatch: appends
                          // callbacks under, then invoke outside the lock so an
                          // arbitrary host-app callback can't deadlock against it.
                          NSArray* callbacksSnapshot;
-                         @synchronized(self) {
-                           callbacksSnapshot = [self.callbacks copy];
+                         @synchronized(batch) {
+                           callbacksSnapshot = [batch.callbacks copy];
                          }
                          for (TeakRequestResponse callback in callbacksSnapshot) {
                            callback(reply);
@@ -512,12 +641,17 @@ static NSString* TeakTrackEventBatchedRequestMutex = @"io.teak.sdk.trackEventBat
     self.batchContents = [[NSMutableArray alloc] init];
 
     RegisterKeyValueObserverFor(self.session, currentState);
+    self.observingSessionState = YES;
   }
   return self;
 }
 
 - (void)dealloc {
-  UnRegisterKeyValueObserverFor(self.session, currentState);
+  // Removing an observer that isn't registered throws. A batch that failed to build never registered,
+  // and a sent batch already unregistered in -prepareAndSend.
+  if (self.observingSessionState) {
+    UnRegisterKeyValueObserverFor(self.session, currentState);
+  }
 }
 
 // Returns YES if this request will not be sent
@@ -650,8 +784,9 @@ KeyValueObserverFor(TeakBatchedRequest, TeakSession, currentState) {
   return batchedRequest;
 }
 
-- (void)send {
-  // No-op
+- (BOOL)send {
+  // No-op. The batch is sent later, and the reply goes to its callbacks.
+  return YES;
 }
 
 - (void)prepareAndSend {
@@ -659,6 +794,10 @@ KeyValueObserverFor(TeakBatchedRequest, TeakSession, currentState) {
     if (self.sent == NO) {
       self.sent = YES;
       UnRegisterKeyValueObserverFor(self.session, currentState);
+      self.observingSessionState = NO;
+      // The scheduled block captures this batch, so holding it past the send would keep the batch,
+      // and its session, alive forever.
+      self.scheduledBlock = nil;
 
       // Sum of squares
       for (NSUInteger i = 0; i < self.batchContents.count; i++) {
@@ -739,9 +878,9 @@ KeyValueObserverSupported(TeakBatchedRequest);
   }
 
   @synchronized(TeakRequestsInFlightMutex) {
-    TeakRequest* request = [TeakRequest requestsInFlight][@(dataTask.taskIdentifier)];
-    if (request) {
-      [request response:(NSHTTPURLResponse*)dataTask.response payload:reply withError:error];
+    TeakRequestSend* send = [TeakRequest requestsInFlight][@(dataTask.taskIdentifier)];
+    if (send) {
+      [send.request response:(NSHTTPURLResponse*)dataTask.response payload:reply withError:error forSend:send];
       [[TeakRequest requestsInFlight] removeObjectForKey:@(dataTask.taskIdentifier)];
     }
   }

@@ -7,7 +7,9 @@
 #import "TeakDebugConfiguration.h"
 #import "TeakDeviceConfiguration.h"
 #import "TeakLaunchData.h"
+#import "TeakLiveActivityTokenCache.h"
 #import "TeakRemoteConfiguration.h"
+#import "TeakRequest+Internal.h"
 #import "TeakRequest.h"
 #import "TeakReward.h"
 #import "TeakUserProfile.h"
@@ -28,10 +30,9 @@ NSString* const currentSessionMutex = @"TeakCurrentSessionMutex";
 // -detachDeviceConfigurationObservers' three removeObserver calls, so add/remove serialization is
 // verifiable by reading this one lock's use sites — not by tracing which callers happen to hold
 // another lock. KVO add/remove is not thread-safe (concurrent add/remove on the shared object corrupts
-// its per-object observation info), so all of it must be serialized. Every live add/remove site also
-// runs under currentSessionMutex today, so this token is belt-and-suspenders for them; its job is to
-// make the serialization a local, grep-verifiable fact, and it becomes the sole guard once -dealloc's
-// removeObserver goes live (see -detachDeviceConfigurationObservers).
+// its per-object observation info), so all of it must be serialized. Every add/remove site also runs
+// under currentSessionMutex, so this token is belt-and-suspenders; its job is to make the
+// serialization a local, grep-verifiable fact.
 //
 // A dedicated token, NOT @synchronized(self): self is entangled with currentSessionMutex (the class
 // methods acquire currentSessionMutex and call into self-synchronized session code, and the
@@ -50,6 +51,37 @@ NSString* const TeakAvailable = @"available";
 extern BOOL TeakLink_HandleDeepLink(NSURL* deepLink);
 extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 
+// Begins a background task and returns the block that ends it. The block ends the task at most
+// once however often it's called, and iOS expiring the task calls it too.
+dispatch_block_t TeakBeginBackgroundTask(NSString* name) {
+  NSObject* lock = [[NSObject alloc] init];
+  __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+  __block BOOL ended = NO;
+  dispatch_block_t end = ^{
+    UIBackgroundTaskIdentifier toEnd = UIBackgroundTaskInvalid;
+    @synchronized(lock) {
+      if (!ended) {
+        ended = YES;
+        toEnd = task;
+      }
+    }
+    if (toEnd != UIBackgroundTaskInvalid) {
+      [[UIApplication sharedApplication] endBackgroundTask:toEnd];
+    }
+  };
+  UIBackgroundTaskIdentifier begun = [[UIApplication sharedApplication] beginBackgroundTaskWithName:name expirationHandler:end];
+  BOOL endedBeforeStored;
+  @synchronized(lock) {
+    task = begun;
+    endedBeforeStored = ended;
+  }
+  // An end that ran before the id was stored had nothing to end, so end it here.
+  if (endedBeforeStored && begun != UIBackgroundTaskInvalid) {
+    [[UIApplication sharedApplication] endBackgroundTask:begun];
+  }
+  return end;
+}
+
 @implementation TeakSession
 
 DefineTeakState(Allocated, (@[ @"Created", @"Expiring" ]));
@@ -61,6 +93,20 @@ DefineTeakState(Expiring, (@[ @"Allocated", @"Created", @"Configured", @"Identif
 DefineTeakState(Expired, (@[]));
 
 + (NSMutableArray*)whenUserIdIsReadyRunBlocks {
+  static NSMutableArray* ret = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    ret = [[NSMutableArray alloc] init];
+  });
+  return ret;
+}
+
+// Waiting blocks from +whenUserIdIsOrWasReadyRunInline:, which are property writes. They're kept
+// apart from whenUserIdIsReadyRunBlocks because the two are released on different terms. A write can
+// run while the session is Expiring after being identified, and a waiting one has to run then so it
+// can't land after a newer one. A waiting callback calls into the game, so it waits for
+// UserIdentified.
++ (NSMutableArray*)whenUserIdIsOrWasReadyRunInlineBlocks {
   static NSMutableArray* ret = nil;
   static dispatch_once_t onceToken;
   dispatch_once(&onceToken, ^{
@@ -121,6 +167,29 @@ DefineTeakState(Expired, (@[]));
     } else {
       [[TeakSession whenUserIdIsReadyRunBlocks] addObject:[block copy]];
     }
+  }
+}
+
++ (void)whenUserIdIsOrWasReadyRunInline:(nonnull UserIdReadyBlock)block {
+  @synchronized(currentSessionMutex) {
+    // Added before running, so this can't overtake a block that's still waiting.
+    [[TeakSession whenUserIdIsOrWasReadyRunInlineBlocks] addObject:[block copy]];
+    TeakSession* session = currentSession;
+    TeakState* state = session.currentState;
+    if (state == [TeakSession UserIdentified] ||
+        (state == [TeakSession Expiring] && session.previousState == [TeakSession UserIdentified])) {
+      [TeakSession runInlineBlocks:session];
+    }
+  }
+}
+
+// Runs the waiting inline blocks in the order they were added. The caller holds currentSessionMutex.
++ (void)runInlineBlocks:(nonnull TeakSession*)session {
+  NSMutableArray* waiting = [TeakSession whenUserIdIsOrWasReadyRunInlineBlocks];
+  NSArray* blocks = [waiting copy];
+  [waiting removeAllObjects];
+  for (UserIdReadyBlock block in blocks) {
+    block(session);
   }
 }
 
@@ -228,7 +297,6 @@ DefineTeakState(Expired, (@[]));
     // Additional device information
     payload[@"device_num_cores"] = [NSNumber numberWithUnsignedInteger:self.deviceConfiguration.numberOfCores];
     payload[@"device_device_memory_in_bytes"] = [NSNumber numberWithUnsignedLongLong:self.deviceConfiguration.phyiscalMemoryInBytes];
-    payload[@"device_display_metrics"] = self.deviceConfiguration.displayMetrics;
 
     if (self.userIdentificationSent) {
       payload[@"do_not_track_event"] = @YES;
@@ -295,6 +363,7 @@ DefineTeakState(Expired, (@[]));
                                                     method:TeakRequest_POST
                                                   callback:^(NSDictionary* reply) {
                                                     __strong typeof(self) blockSelf = weakSelf;
+                                                    if (blockSelf == nil) return;
 
                                                     bool logLocal = [reply[@"verbose_logging"] boolValue];
                                                     bool logRemote = [reply[@"log_remote"] boolValue];
@@ -305,8 +374,7 @@ DefineTeakState(Expired, (@[]));
 
                                                     blockSelf.countryCode = reply[@"country_code"];
 
-                                                    // User profile
-                                                    blockSelf.userProfile = [[TeakUserProfile alloc] initForSession:blockSelf withDictionary:reply[@"user_profile"]];
+                                                    [blockSelf userProfileReceived:reply[@"user_profile"]];
 
                                                     // Deep link
                                                     if (reply[@"deep_link"]) {
@@ -344,14 +412,32 @@ DefineTeakState(Expired, (@[]));
 
                                                     // Assign new state
                                                     // Prevent warning for 'do_not_track_event'
-                                                    if (blockSelf.currentState == [TeakSession Expiring]) {
-                                                      blockSelf.previousState = [TeakSession UserIdentified];
-                                                    } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
-                                                      [blockSelf setState:[TeakSession UserIdentified]];
+                                                    // Under the lock the lifecycle transitions take, so the app can't go to the
+                                                    // background or return between reading the state and acting on it.
+                                                    @synchronized(currentSessionMutex) {
+                                                      if (blockSelf.currentState == [TeakSession Expiring]) {
+                                                        blockSelf.previousState = [TeakSession UserIdentified];
+                                                        // No transition, so nothing drains the waiting property writes. Run
+                                                        // them here, or they're lost if the app is closed before it returns.
+                                                        [TeakSession runInlineBlocks:blockSelf];
+                                                      } else if (blockSelf.currentState != [TeakSession UserIdentified]) {
+                                                        [blockSelf setState:[TeakSession UserIdentified]];
+                                                      }
                                                     }
                                                   }];
 
     [request send];
+  }
+}
+
+// The /users.json request holds this session until its reply runs, so a reply can arrive after the
+// session expired and was replaced. An expired session gets no profile: the profile holds the session,
+// so attaching one would keep alive a session that expiry means to release. Expired is set under this
+// same lock, so a reply can't slip in between the check and the transition.
+- (void)userProfileReceived:(nullable NSDictionary*)userProfile {
+  @synchronized(self) {
+    if (self.currentState == [TeakSession Expired]) return;
+    self.userProfile = [[TeakUserProfile alloc] initForSession:self withDictionary:userProfile];
   }
 }
 
@@ -392,10 +478,12 @@ DefineTeakState(Expired, (@[]));
     self.deviceConfiguration = configuration.deviceConfiguration;
     self.serverSessionId = nil;
     self.sessionVectorClock = 0;
+    _reportDurationMutex = [[NSObject alloc] init];
 
     // Assign unattributed launch at init
-    self.launchDataOperation = [TeakLaunchDataOperation unattributed];
-    [[Teak sharedInstance].operationQueue addOperation:self.launchDataOperation];
+    TeakLaunchDataOperation* launchDataOperation = [TeakLaunchDataOperation unattributed];
+    self.launchDataOperation = launchDataOperation;
+    [[Teak sharedInstance].operationQueue addOperation:launchDataOperation];
 
     CFUUIDRef theUUID = CFUUIDCreate(NULL);
     CFStringRef string = CFUUIDCreateString(NULL, theUUID);
@@ -440,15 +528,9 @@ DefineTeakState(Expired, (@[]));
   if ([self currentState] == [TeakSession Created]) {
     UnRegisterKeyValueObserverFor(self.remoteConfiguration, hostname);
   }
-  // Currently inert: a session retains itself through the shared event-handler registry and is
-  // released only here in -dealloc, so that cycle keeps -dealloc from running in practice — every
-  // session is detached at replacement instead. Kept because it goes live the moment that leak is
-  // fixed and sessions become mortal: then this is the sole detach for the last, never-replaced
-  // session, and the idempotence flag keeps it a no-op for any session already detached at replacement.
-  [self detachDeviceConfigurationObservers];
+  // A session frees only after expiring, which has already detached its deviceConfiguration
+  // observers and removed it from the event-handler set.
   UnRegisterKeyValueObserverFor(self, currentState);
-
-  [TeakEvent removeEventHandler:self];
 }
 
 // Remove this session's observers on the shared deviceConfiguration singleton, serialized on
@@ -458,13 +540,9 @@ DefineTeakState(Expired, (@[]));
 // handled here; a session's other observers (its own currentState and its per-session
 // remoteConfiguration) are not shared across sessions, so they stay in -dealloc.
 //
-// Called at each session replacement so removal is deterministic and bounded: sessions are immortal
-// (see -dealloc), so left to -dealloc alone these observers would never be removed and the shared
-// object's observer list would grow for the life of the process. Detaching here also forecloses the
-// race the leak fix would otherwise activate — once -dealloc runs, its removeObserver would run off
-// currentSessionMutex and could race a newer session's addObserver on this same object. The flag makes
-// removal idempotent so the -dealloc fallback can't double-remove (which throws "not registered as an
-// observer").
+// Called at each session replacement, under currentSessionMutex, so removal is deterministic and
+// can't race a newer session's addObserver on this same object. The flag makes removal idempotent,
+// since a second remove throws "not registered as an observer".
 - (void)detachDeviceConfigurationObservers {
   @synchronized(deviceConfigurationObserverMutex) {
     if (self.deviceConfigurationObserversDetached) return;
@@ -474,6 +552,31 @@ DefineTeakState(Expired, (@[]));
     UnRegisterKeyValueObserverFor(self.deviceConfiguration, pushToken);
     UnRegisterKeyValueObserverFor(self.deviceConfiguration, liveActivityPushToStartToken);
   }
+}
+
+// End-of-life cleanup, run once from the Expired transition. Expired is terminal, and every path into
+// it replaces the session, so nothing routes new work here afterwards.
+//
+// Releases what keeps the session alive. The shared event-handler set holds its handlers strongly, and
+// the userProfile holds the session back (a TeakUserProfile is a TeakRequest, which retains its
+// session), so either one alone keeps the session from ever freeing. The Expiring transition has
+// already captured the profile for its final send.
+//
+// The profile is released on the operation queue, behind any attribute write or send already queued
+// there. Work that captured the profile itself — a pending send, a scheduled retry — keeps it, and the
+// session, alive until that work runs.
+//
+// Runs inside the currentState handler's @synchronized(self), with currentSessionMutex held by every
+// caller of the Expired transition. What it takes under those must stay a leaf lock or an async hop.
+// currentSession still holds the session here, so removing it from the handler set can't free it
+// mid-call.
+- (void)didExpire {
+  // Idempotent, and a no-op where the replacement site already detached before expiring the session.
+  [self detachDeviceConfigurationObservers];
+  [TeakEvent removeEventHandler:self];
+  dispatch_async([Teak operationQueue], ^{
+    self.userProfile = nil;
+  });
 }
 
 - (void)handleEvent:(TeakEvent*)event {
@@ -561,6 +664,9 @@ DefineTeakState(Expired, (@[]));
 
 + (void)logoutReusingCurrentSession:(BOOL)reuseSession {
   @synchronized(currentSessionMutex) {
+    // Live activity tokens are registered per user, so the next user must register them again.
+    [[TeakLiveActivityTokenCache sharedCache] reset];
+
     // Hold the outgoing session's own monitor across its teardown. The two -setState: calls below each
     // self-synchronize individually, but only locking the session across the pair keeps another
     // thread's @synchronized(self) work — e.g. an in-flight hostname KVO callback firing
@@ -575,8 +681,6 @@ DefineTeakState(Expired, (@[]));
         newSession = [[TeakSession alloc] init];
       }
 
-      // Drop the outgoing session's shared-deviceConfiguration observers here instead of leaving them
-      // to its background -dealloc. See -detachDeviceConfigurationObservers.
       [currentSession detachDeviceConfigurationObservers];
 
       [currentSession setState:[TeakSession Expiring]];
@@ -696,7 +800,6 @@ DefineTeakState(Expired, (@[]));
     if (currentSession == nil || [currentSession hasExpired]) {
       TeakSession* oldSession = currentSession;
       currentSession = [[TeakSession alloc] initWithSession:oldSession];
-      [oldSession detachDeviceConfigurationObservers];
     }
     return currentSession;
   }
@@ -778,26 +881,13 @@ DefineTeakState(Expired, (@[]));
       // so we should launch an intent with it
       if (attributedLaunchData.deepLink != nil && !TeakLink_WillHandleDeepLink(attributedLaunchData.deepLink)) {
         dispatch_async(dispatch_get_main_queue(), ^{
-          UIApplication* application = [UIApplication sharedApplication];
-
           // It is safe to do this even with links that are handled by Teak,
           // because the Teak delegate hooks check if the link was opened by the
           // host app and bail if it was. By doing this, we ensure that all links
           // are handled to application delegates even in cases where Teak failed
           // to hook the application delegate, e.g. Unity custom application
           // delegates.
-          if ([application respondsToSelector:@selector(openURL:options:completionHandler:)]) {
-            [application openURL:attributedLaunchData.deepLink
-                options:@{}
-                completionHandler:^(BOOL success) {
-                  TeakLog_i(@"deep_link.url_open_attempt", @{@"url" : [attributedLaunchData.deepLink absoluteString], @"success" : [NSNumber numberWithBool:success]});
-                }];
-          } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            [application openURL:attributedLaunchData.deepLink];
-#pragma clang diagnostic pop
-          }
+          TeakOpenURLInApplication([UIApplication sharedApplication], attributedLaunchData.deepLink, @"deep_link.url_open_attempt");
         });
       } else {
         // Otherwise, handle the deep link
@@ -874,6 +964,8 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         // Process WhenUserIdIsReadyRun queue
         @synchronized(currentSessionMutex) {
+          [TeakSession runInlineBlocks:self];
+
           NSMutableArray* blocks = [TeakSession whenUserIdIsReadyRunBlocks];
           for (UserIdReadyBlock block in blocks) {
             dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -922,69 +1014,65 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
       self.heartbeat = nil;
       self.heartbeatQueue = nil;
 
-      // Send user profile out now. Single read: capture the profile that's live now rather than
-      // re-reading self.userProfile when the async block runs, which could be a different (or nil)
-      // value by then. No weakSelf/blockSelf needed — userProfile.session strongly retains this
-      // session (TeakRequest+Internal), so self can't be deallocated while userProfile is live.
-      TeakUserProfile* userProfile = self.userProfile;
-      if (userProfile != nil) {
-        dispatch_async([Teak operationQueue], ^{
-          [userProfile send];
-        });
-      }
+      // Send user profile out now, holding the app awake until that send is done
+      [self.userProfile sendHoldingBackgroundTask];
 
       // Reset duraation report and set it
       if(self.serverSessionId != nil) {
         [self resetReportDurationBlock];
-        __weak typeof(self) weakSelf = self;
-        dispatch_block_t reportDurationBlock = dispatch_block_create(DISPATCH_BLOCK_INHERIT_QOS_CLASS, ^{
-          __strong typeof(self) blockSelf = weakSelf;
-          [blockSelf beginBackgroundUpdateTask];
-
-          // Make sure the current reportDurationBlock hasn't been canceled. This body captures
-          // weakSelf (it can't reference itself), so it tests whatever reportDurationBlock holds
-          // now — under a rapid Expiring re-transition that may be a newer block than this one.
-          // This body runs outside @synchronized(self), so a concurrent resetReportDurationBlock
-          // can cancel and nil reportDurationBlock at any moment. Reading it once into a strong
-          // local is load-bearing: it retains the block across dispatch_block_testcancel so the
-          // testcancel can't race the setter's release, and it removes the nil-window a second
-          // read would open (testcancel(nil) crashes). Do not re-read the property here.
-          //
-          // serverSessionId is under the same hazard: the identify-reply callback can reassign it
-          // on another queue at any moment, so the nil-check and the later use below must see the
-          // same value — single-read it here too, rather than re-reading blockSelf.serverSessionId.
-          dispatch_block_t canceledCheckBlock = blockSelf.reportDurationBlock;
-          NSString* serverSessionId = blockSelf.serverSessionId;
-          if (canceledCheckBlock != nil && !dispatch_block_testcancel(canceledCheckBlock) && serverSessionId != nil) {
-            // reportDurationSent/sessionVectorClock are atomic-typed (see the class extension), so
-            // this store and fetch-add are each safe against the KVO observer's resume-path
-            // increment on another thread without taking any lock here.
-            int vectorClock = [blockSelf markReportDurationSentAndIncrementSessionVectorClock];
-
-            // Send request for "if you don't hear back from me, this session ended now"
-            NSDictionary* payload = @{
-              @"session_id" : TeakURLEscapedString(serverSessionId),
-              @"session_duration_ms" : [NSNumber numberWithLong:[blockSelf.endDate timeIntervalSinceDate:blockSelf.startDate] * 1000],
-              @"session_vector_clock": [NSNumber numberWithLong:vectorClock]
-            };
-
-            TeakRequest* request = [TeakRequest requestWithSession:blockSelf
-                                                       forEndpoint:@"/session_stop"
-                                                       withPayload:payload
-                                                            method:TeakRequest_POST
-                                                          callback:nil];
-
-            [request send];
-          }
-
-          [blockSelf endBackgroundUpdateTask];
+        // The stored block is only a cancellation token: a reset cancels it, and the report checks it
+        // before sending. It captures nothing, so storing it can't form a cycle with the session. The
+        // dispatched block isn't stored; it holds the session until the report has run.
+        dispatch_block_t reportDurationBlock = dispatch_block_create(0, ^{
         });
         self.reportDurationBlock = reportDurationBlock;
-        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), reportDurationBlock);
+        // The reset above ended any earlier report's task, so this is the only one open.
+        dispatch_block_t endReportTask = TeakBeginBackgroundTask(@"io.teak.sdk.sessionStop");
+        @synchronized(self.reportDurationMutex) {
+          self.endReportTask = endReportTask;
+        }
+        dispatch_async([Teak sessionReportQueue], ^{
+          if (dispatch_block_testcancel(reportDurationBlock)) {
+            // The reset that canceled it has usually ended the task already; ending it twice is a no-op.
+            endReportTask();
+          } else {
+            [self reportDurationEndingTask:endReportTask];
+          }
+        });
       }
     } else if (newValue == [TeakSession Expired]) {
+      [self didExpire];
     }
   }
+}
+
+// Sends /session_stop, the "if you don't hear back from me, this session ended now" report, unless
+// the pending report has been canceled or claimed in the meantime. `endTask` ends the background task
+// begun when the session went Expiring. The send runs it once it's done, since the app can suspend
+// with the request still in flight once the send returns. With nothing to send it runs here.
+- (void)reportDurationEndingTask:(dispatch_block_t)endTask {
+  // serverSessionId can be reassigned by the identify-reply callback on another queue at any
+  // moment, so the nil-check and the later use below must see the same value — single-read it.
+  NSString* serverSessionId = self.serverSessionId;
+  int vectorClock = 0;
+  if (serverSessionId != nil && [self claimReportDuration:&vectorClock]) {
+    NSDictionary* payload = @{
+      @"session_id" : TeakURLEscapedString(serverSessionId),
+      @"session_duration_ms" : [NSNumber numberWithLong:[self.endDate timeIntervalSinceDate:self.startDate] * 1000],
+      @"session_vector_clock" : [NSNumber numberWithLong:vectorClock]
+    };
+
+    TeakRequest* request = [TeakRequest requestWithSession:self
+                                               forEndpoint:@"/session_stop"
+                                               withPayload:payload
+                                                    method:TeakRequest_POST
+                                                  callback:nil];
+    if (request != nil) {
+      [request sendWithCompletionHandler:endTask];
+      return;
+    }
+  }
+  endTask();
 }
 
 // sessionVectorClock++ is a read-modify-write; the KVO observer's resume-path increment and the
@@ -1006,25 +1094,46 @@ KeyValueObserverFor(TeakSession, TeakSession, currentState) {
   return [self incrementSessionVectorClock];
 }
 
-- (BOOL)resetReportDurationBlock {
-  BOOL lastReportDurationSent = self.reportDurationSent;
-  if (self.reportDurationBlock) {
-    dispatch_block_cancel(self.reportDurationBlock);
-    self.reportDurationBlock = nil;
-    self.reportDurationSent = NO;
+// Called from -reportDurationEndingTask:. Returns YES (and the post-increment vector clock) if the current
+// reportDurationBlock hasn't been canceled, marking the report sent. This tests whatever
+// reportDurationBlock holds now — under a rapid Expiring re-transition that may be a newer token than
+// the one the caller checked. Read once into a strong local: it
+// retains the block across dispatch_block_testcancel and avoids testcancel(nil), which crashes.
+- (BOOL)claimReportDuration:(int*)outVectorClock {
+  @synchronized(self.reportDurationMutex) {
+    dispatch_block_t block = self.reportDurationBlock;
+    if (block == nil || dispatch_block_testcancel(block)) {
+      return NO;
+    }
+    void (^hook)(void) = self.reportDurationClaimHook;
+    if (hook != nil) {
+      hook();
+    }
+    *outVectorClock = [self markReportDurationSentAndIncrementSessionVectorClock];
+    return YES;
   }
+}
+
+// Cancels any pending duration report and returns whether one was already sent (so the caller owes
+// the server a /session_resume). Shares reportDurationMutex with -claimReportDuration: so a report
+// can't be claimed between reading reportDurationSent and canceling.
+- (BOOL)resetReportDurationBlock {
+  BOOL lastReportDurationSent;
+  dispatch_block_t endReportTask;
+  @synchronized(self.reportDurationMutex) {
+    lastReportDurationSent = self.reportDurationSent;
+    dispatch_block_t block = self.reportDurationBlock;
+    if (block != nil) {
+      dispatch_block_cancel(block);
+      self.reportDurationBlock = nil;
+    }
+    self.reportDurationSent = NO;
+    endReportTask = self.endReportTask;
+    self.endReportTask = nil;
+  }
+  // The report this reset cancels, or has already sent, has no use for its task.
+  if (endReportTask != nil) endReportTask();
   return lastReportDurationSent;
-}
-
-- (void)beginBackgroundUpdateTask {
-  self.backgroundUpdateTask = [[UIApplication sharedApplication] beginBackgroundTaskWithExpirationHandler:^{
-    [self endBackgroundUpdateTask];
-  }];
-}
-
-- (void)endBackgroundUpdateTask {
-  [[UIApplication sharedApplication] endBackgroundTask:self.backgroundUpdateTask];
-  self.backgroundUpdateTask = UIBackgroundTaskInvalid;
 }
 
 - (void)dispatchUserDataEvent {

@@ -7,9 +7,11 @@
 @property (strong, nonatomic) NSMutableArray* callbacks;
 @property (strong, nonatomic) NSMutableArray* batchContents;
 @property (nonatomic) BOOL sent;
+// YES while this batch is registered as an observer of its session's currentState.
+@property (nonatomic) BOOL observingSessionState;
 @property (strong, nonatomic) NSDate* _Nonnull firstAddTime;
 
-- (void)send;               // No-op
+- (BOOL)send;               // No-op
 - (void)reallyActuallySend; // Actually send
 
 - (void)sendNow;

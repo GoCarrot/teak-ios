@@ -7,9 +7,9 @@
 @interface TeakSession ()
 // currentState/previousState are atomic: these state-machine fields are read in the
 // currentSessionMutex lock domain (the class methods) but written under @synchronized(self)
-// in -setState:. previousState is additionally written lock-free in the -sendUserIdentifier
-// request callback, so that read is otherwise wholly unsynchronized. atomic accessors
-// prevent a torn read across those boundaries.
+// in -setState:. previousState is additionally written in the -sendUserIdentifier request
+// callback, under currentSessionMutex rather than the self-lock. atomic accessors prevent a
+// torn read across those boundaries.
 @property (strong, atomic, readwrite) TeakState* currentState;
 @property (strong, atomic) TeakState* previousState;
 @property (strong, nonatomic) NSDate* startDate;
@@ -48,13 +48,22 @@
 @property (strong, atomic, readwrite) TeakUserProfile* userProfile;
 
 @property (nonatomic) BOOL userIdentificationSent;
-// reportDurationBlock is created and stored under @synchronized(self) in the currentState
-// handler, but its background-queue body reads it lock-free to check for cancellation while
-// resetReportDurationBlock cancels and frees it under the lock. atomic accessors keep that
-// lock-free read from retaining a pointer the setter is releasing out from under it.
+// reportDurationBlock is stored under @synchronized(self) in the currentState handler, outside
+// reportDurationMutex. atomic accessors keep the claim's read (under reportDurationMutex, not
+// self) from retaining a pointer the store is releasing out from under it.
 @property (strong, atomic) dispatch_block_t reportDurationBlock;
+// Makes the duration-report block's "not canceled? mark sent" and -resetReportDurationBlock's
+// "read sent, cancel, clear" mutually exclusive, so a reset either cancels the report before it
+// claims or sees it as sent and resumes — never a sent /session_stop with no /session_resume.
+// A dedicated per-session token, not self: the claim runs on a background queue, and keeping it
+// off self keeps it out of the self<->currentSessionMutex ordering. It's a leaf — nothing taken
+// under it acquires another lock.
+@property (strong, nonatomic, readonly) NSObject* reportDurationMutex;
+// Test-only: called inside the claim, after the cancel check passes and before the report is
+// marked sent. Always nil in production.
+@property (copy, atomic) void (^reportDurationClaimHook)(void);
 // reportDurationSent/sessionVectorClock are C11 atomics, not ObjC `atomic` properties: the
-// duration-report background block writes both lock-free (see the block body in TeakSession.m), while
+// duration-report background block writes both under reportDurationMutex only, while
 // sessionVectorClock is also incremented from the currentState observer's @synchronized(self).
 // A plain assignment (identify-reply reset-to-0, init) is already a safe atomic store on this
 // type. sessionVectorClock's `++` is a compound read-modify-write that neither a plain store nor
@@ -63,14 +72,17 @@
 // use atomic_fetch_add. reportDurationSent never participates in a read-modify-write of its own
 // prior value, so plain atomic load/store fully covers it.
 @property (nonatomic) atomic_bool reportDurationSent;
-@property (nonatomic) UIBackgroundTaskIdentifier backgroundUpdateTask;
+// Ends the background task holding the app awake for the pending /session_stop, or nil. Begun when
+// the session goes Expiring; the report ends it once its send is done, or a reset ends it first.
+// Only read or written under reportDurationMutex.
+@property (copy, nonatomic) dispatch_block_t endReportTask;
 // Same cross-thread reassignment race as countryCode above.
 @property (strong, atomic) NSString* serverSessionId;
 @property (nonatomic) atomic_int sessionVectorClock;
 
 // Set once, under deviceConfigurationObserverMutex, when this session's observers on the shared
-// deviceConfiguration are removed, so the removal happens exactly once whether it comes from session
-// replacement or -dealloc. See -detachDeviceConfigurationObservers.
+// deviceConfiguration are removed, so the removal happens exactly once. See
+// -detachDeviceConfigurationObservers.
 @property (nonatomic) BOOL deviceConfigurationObserversDetached;
 
 // Defined in TeakSession.m; declared here so the race tests can drive them directly.

@@ -42,19 +42,14 @@ extern NSString* const currentSessionMutex;
 // ThreadSanitizer-only serialization guards (the attribute-dict test and the ProductRequest
 // active-requests test) that need the sanitizer to see the race at all, and a lock-inversion deadlock
 // guard (the UserIdentified-transition test) that forces an AB-BA interleaving and catches the hang
-// with a watchdog rather than any data-race signal. All run every commit, just on different lanes:
-// the `test` lane skips this whole class to keep the fast per-commit signal quick — the crash repros
-// are too slow (200k iterations) for it, and the serialization tests need TSan anyway. The
-// `test_race` lane runs all of them, every commit, with ThreadSanitizer attached for the tests that
-// need it, and additionally gates tagged-build releases.
+// with a watchdog rather than any data-race signal. The `test` lane skips this whole class to keep
+// the fast per-commit signal quick — the crash repros are too slow (200k iterations) for it, and the
+// serialization tests need TSan anyway. The `test_race` lane runs all of them, with ThreadSanitizer
+// attached for the tests that need it, on develop and as a gate on tagged-build releases.
 //
 // The atomic properties with plain-object pointees (logListener, onComplete, userProfile,
-// additionalData, the channel statuses, stateChain) are guarded by deterministic snapshot checks in
-// AtomicPropertySnapshotTests.m instead, which the fast lane runs.
-//
-// launchDataOperation is atomic+capture-to-local too (see TeakSession.m), but its pointee never
-// frees — see the comment after testFacebookAccessTokenIsAtomicUnderConcurrency below — so it's pinned
-// as a static atomic-declaration assertion in TeakSessionLockingTests.m instead.
+// additionalData, the channel statuses, stateChain, launchDataOperation) are guarded by
+// deterministic snapshot checks in AtomicPropertySnapshotTests.m instead, which the fast lane runs.
 //
 // See Automated/RACE_TESTING.md for the race-testing methodology — which detector catches which race
 // class, and why some classes (e.g. lock-inversion deadlocks) carry no in-process data-race signal
@@ -210,13 +205,6 @@ static NSMutableArray* keepAliveBareSessions;
               }
             }];
 }
-
-// launchDataOperation has no dynamic crash repro here: TeakLaunchDataOperation is an
-// NSInvocationOperation subclass that targets itself in its own initializer, and
-// -[NSInvocationOperation retainArguments] retains that target — every instance is a permanent
-// operation→invocation→operation retain cycle that ARC can't break, so the pointee never frees
-// and there's no dealloc-during-read window to catch. It's pinned as a static atomic-declaration
-// assertion in TeakSessionLockingTests.m instead (same treatment as currentState/previousState).
 
 // sessionVectorClock lost-update repro (scalar read-modify-write, see RACE_TESTING.md §3a/§1's
 // fourth class). Unlike the UAF tests above, the pointee here can't be freed and the aligned
@@ -498,12 +486,11 @@ static NSMutableArray* keepAliveBareSessions;
 // Every session registers KVO observers on the process-shared deviceConfiguration in -init, and
 // those must be removed exactly once. The fix serializes every add and remove on the shared object
 // under one dedicated leaf lock (deviceConfigurationObserverMutex, held directly in -init and in
-// detach), removes them deterministically at session replacement rather than from a background
-// -dealloc, and makes the removal idempotent so -dealloc's fallback can't double-remove. The
+// detach), removes them deterministically at session replacement, and makes the removal idempotent
+// so a second detach can't double-remove. The
 // cross-thread add/remove race itself has no reliable in-process crash signal (RACE_TESTING.md §5),
 // so these two guards pin the structural invariants deterministically (clean assertions, not a crash
-// repro): idempotent removal, and the removal actually happening at replacement rather than being
-// left to a background dealloc.
+// repro): idempotent removal, and the removal actually happening at replacement.
 
 // Idempotent removal. -init registered the observers, so the first detach removes them and the
 // second must no-op; without the flag guard the second removeObserver throws "not registered as an
@@ -517,10 +504,10 @@ static NSMutableArray* keepAliveBareSessions;
                    @"second detach must no-op, not double-remove the deviceConfiguration observers");
 }
 
-// Replacement detaches the outgoing session deterministically, rather than leaving its removeObserver
-// to a background -dealloc that races a new session's addObserver. After a logout
-// swaps the current session, the outgoing one must be flagged detached. Revert (drop the detach call
-// in logoutReusingCurrentSession) → the flag stays NO → red.
+// Replacement detaches the outgoing session deterministically, under currentSessionMutex, where its
+// removeObserver can't race a new session's addObserver. After a logout swaps the current session,
+// the outgoing one must be flagged detached. Revert (drop the detach calls in
+// logoutReusingCurrentSession and -didExpire) → the flag stays NO → red.
 - (void)testReplacementDetachesOutgoingSession {
   TeakSession* outgoing = [[TeakSession alloc] init];
   [self.createdSessions addObject:outgoing];

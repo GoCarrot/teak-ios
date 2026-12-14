@@ -27,6 +27,7 @@
 #import "TeakMPInt.h"
 
 #import "TeakHelpers.h"
+#import "TeakLiveActivityTokenCache.h"
 
 #ifndef __IPHONE_12_0
 #define __IPHONE_12_0 120000
@@ -82,6 +83,22 @@ extern NSURLSession* TeakURLSessionWithoutDelegate(void);
 
 Teak* _teakSharedInstance;
 
+// The deprecated -openURL: returns NO and does nothing in apps built with the iOS 18 SDK or later.
+void TeakOpenURLInApplication(UIApplication* _Nonnull application, NSURL* _Nonnull url, NSString* _Nonnull logEvent) {
+  if (![NSThread isMainThread]) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      TeakOpenURLInApplication(application, url, logEvent);
+    });
+    return;
+  }
+
+  [application openURL:url
+                options:@{}
+      completionHandler:^(BOOL success) {
+        TeakLog_i(logEvent, @{@"url" : [url absoluteString], @"success" : @(success)});
+      }];
+}
+
 @implementation Teak
 
 + (Teak*)sharedInstance {
@@ -99,6 +116,24 @@ Teak* _teakSharedInstance;
     operationQueue = dispatch_queue_create("io.teak.sdk.operationQueue", DISPATCH_QUEUE_SERIAL);
   });
   return operationQueue;
+}
+
+static NSString* const TeakSessionReportQueueMutex = @"io.teak.sdk.sessionReportQueueMutex";
+static dispatch_queue_t TeakSessionReportQueueOverride = nil;
+
++ (dispatch_queue_t _Nonnull)sessionReportQueue {
+  @synchronized(TeakSessionReportQueueMutex) {
+    if (TeakSessionReportQueueOverride != nil) {
+      return TeakSessionReportQueueOverride;
+    }
+  }
+  return dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0);
+}
+
++ (void)setSessionReportQueue:(dispatch_queue_t _Nullable)queue {
+  @synchronized(TeakSessionReportQueueMutex) {
+    TeakSessionReportQueueOverride = queue;
+  }
 }
 
 + (void)initForApplicationId:(NSString*)appId withClass:(Class)appDelegateClass andApiKey:(NSString*)apiKey {
@@ -218,6 +253,15 @@ Teak* _teakSharedInstance;
     return op;
   }
 
+  // ActivityKit re-emits identical tokens, and integrators are told to forward every emission, so a
+  // repeat of what was last sent for this activity gets that send's operation back, and with it the
+  // real outcome. Without an operation queue the send can never complete, so don't record it: a later
+  // emission must still go out.
+  NSString* signature = [NSString stringWithFormat:@"%@|%@", tokenString, systemActivityId];
+  TeakLiveActivityTokenCache* cache = [TeakLiveActivityTokenCache sharedCache];
+  __block __weak TeakOperation* weakOp = nil;
+  BOOL record = [Teak sharedInstance].operationQueue != nil;
+
   TeakOperation* op = [TeakOperation forEndpoint:@"/me/live_activities"
                                      withPayload:@{
                                        @"live_activity_id" : [activityId copy],
@@ -231,10 +275,25 @@ Teak* _teakSharedInstance;
                                          TeakLog_i(@"live_activity.token.forwarded", @{@"activityId" : activityId, @"systemActivityId" : systemActivityId});
                                        } else {
                                          TeakLog_e(@"live_activity.token.error", @"Error forwarding live activity token.", @{@"response" : reply});
+                                         // Let the next emission of this token try again.
+                                         TeakOperation* failedOp = weakOp;
+                                         if (failedOp != nil) {
+                                           [cache releaseOperation:failedOp forActivityId:activityId];
+                                         }
                                        }
 
                                        return parsedResult;
                                      }];
+  weakOp = op;
+
+  if (record) {
+    TeakOperation* existingOp = [cache operationForActivityId:activityId signature:signature orRecord:op];
+    if (existingOp != nil) {
+      TeakLog_i(@"live_activity.token.skipped", @{@"activityId" : activityId, @"systemActivityId" : systemActivityId});
+      return existingOp;
+    }
+  }
+
   [[Teak sharedInstance].operationQueue addOperation:op];
   return op;
 }
@@ -475,10 +534,10 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
 
 - (BOOL)openSettingsAppToThisAppsSettings {
   TeakLog_t(@"[Teak openSettingsAppToThisAppsSettings]", @{});
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-  return [[UIApplication sharedApplication] openURL:[NSURL URLWithString:UIApplicationOpenSettingsURLString]];
-#pragma clang diagnostic pop
+  TeakOpenURLInApplication([UIApplication sharedApplication],
+                           [NSURL URLWithString:UIApplicationOpenSettingsURLString],
+                           @"settings.open_attempt");
+  return YES;
 }
 
 - (BOOL)canOpenNotificationSettings {
@@ -526,7 +585,7 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
 
   double copiedValue = value;
   NSString* copiedKey = [key copy];
-  [TeakSession whenUserIdIsReadyRun:^(TeakSession* _Nonnull session) {
+  [TeakSession whenUserIdIsOrWasReadyRunInline:^(TeakSession* _Nonnull session) {
     [session.userProfile setNumericAttribute:copiedValue forKey:copiedKey];
   }];
 }
@@ -536,7 +595,7 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
 
   NSString* copiedValue = [value copy];
   NSString* copiedKey = [key copy];
-  [TeakSession whenUserIdIsReadyRun:^(TeakSession* _Nonnull session) {
+  [TeakSession whenUserIdIsOrWasReadyRunInline:^(TeakSession* _Nonnull session) {
     [session.userProfile setStringAttribute:copiedValue forKey:copiedKey];
   }];
 }
@@ -793,6 +852,10 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
   [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)reportStoreKit2Transaction:(NSString*)jwsRepresentation {
+  [SKPaymentObserver reportStoreKit2TransactionJWS:jwsRepresentation];
+}
+
 - (void)processDeepLinks {
   [self.waitForDeepLink addToQueue:self.operationQueue];
 }
@@ -874,10 +937,9 @@ static NSString* _Nullable LiveActivitySerializeJSONField(NSDictionary* _Nonnull
 
                         NSString* openUrlString = [NSString stringWithFormat:@"teak:///callback?%@=%@", keyString, valueString];
                         dispatch_async(dispatch_get_main_queue(), ^{
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-                          [[UIApplication sharedApplication] openURL:[NSURL URLWithString:openUrlString]];
-#pragma clang diagnostic pop
+                          TeakOpenURLInApplication([UIApplication sharedApplication],
+                                                   [NSURL URLWithString:openUrlString],
+                                                   @"companion.callback_open_attempt");
                         });
                       }];
                     }];
