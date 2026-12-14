@@ -42,6 +42,11 @@ extern NSDictionary* _Nonnull TeakNotificationCategories;
 
 + (NSURLSession* _Nonnull)URLSessionWithoutDelegate;
 + (dispatch_queue_t _Nonnull)operationQueue;
+// Where the session's duration report (/session_stop) runs: the default-QoS global queue unless a test
+// has swapped in its own with +setSessionReportQueue:.
++ (dispatch_queue_t _Nonnull)sessionReportQueue;
+// Test-only: replaces the queue +sessionReportQueue returns. Pass nil to restore the default.
++ (void)setSessionReportQueue:(dispatch_queue_t _Nullable)queue;
 
 - (void)reportTestException;
 
@@ -69,3 +74,14 @@ extern NSDictionary* _Nonnull TeakNotificationCategories;
 #pragma clang diagnostic pop
 
 @end
+
+@interface TeakSceneHooks (Discovery)
++ (void)installForAppDelegateClass:(nullable Class)appDelegateClass;
+@end
+
+void TeakLifecycleDidBecomeActive(UIApplication* _Nullable application);
+void TeakLifecycleWillResignActive(UIApplication* _Nullable application);
+
+// Opens url with -[UIApplication openURL:options:completionHandler:] and logs the result as logEvent.
+// Hops to the main thread if called from elsewhere. Returns immediately; the open is asynchronous.
+void TeakOpenURLInApplication(UIApplication* _Nonnull application, NSURL* _Nonnull url, NSString* _Nonnull logEvent);

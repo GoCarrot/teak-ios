@@ -1,0 +1,28 @@
+new:
+  - "Added ``reportStoreKit2Transaction:`` to report StoreKit 2 purchases, which Teak doesn't track automatically. Pass the purchase's ``jwsRepresentation``."
+  - "Added ``UIOpenURLContext.teakHandled``, which is YES for the URLs Teak handled, in ``scene:openURLContexts:`` and ``scene:willConnectToSession:options:``."
+upgrade_note:
+  - "The minimum iOS version is now 11.0. If your app's deployment target is below 11.0, raise it."
+  - "If your app uses a UIKit scene delegate, Teak now handles the links your delegate receives, and your delegate still gets every URL. Use ``teakHandled`` to skip the custom-scheme URLs Teak handled."
+  - "The minimum supported Xcode version is now 15.4. Older versions are no longer tested."
+enhancement:
+  - "Identify, player property, custom analytics event, purchase, reward claim, notification scheduling and canceling, channel and category state, email deletion and live activity requests, and the reports sent when a session ends or resumes, are now retried after a network failure or a server error."
+  - "SDK requests now time out after 60 seconds by default."
+  - "The SDK is now built with Xcode 16.4."
+  - "Corrected the API docs for ``TeakNotification.teakNotifId``, which is an id or a JSON-encoded array of ids, and for ``scheduleNotificationForCreative:secondsFromNow:personalizationData:``, where the creative must already exist."
+  - "Improved error reporting to Teak."
+bug:
+  - "Apps using a UIKit scene delegate (``UIWindowSceneDelegate``) now get Teak session pause/resume and link handling (custom-scheme opens, launch URLs, universal links), including with scene delegates chosen at runtime."
+  - "Unity iOS exports that use the UIScene lifecycle (recent Unity 6 and 2022.3 patch releases) now pass links to Teak, so link attribution works there. Teak passes the links it handles on to Unity's scene delegate."
+  - "Fixed a crash when resolving a Teak link whose response was not UTF-8 encoded and had no iOS path."
+  - "``openSettingsAppToThisAppsSettings`` now opens Settings.app in apps built with the iOS 18 SDK and later. It previously did nothing in those apps."
+  - "Fixed player property changes made as the game goes to the background, or just before, being delayed or lost."
+  - "Fixed ``launchLink`` being missing from reward link launch data when the Teak server resolved the link."
+  - "Fixed a session being reported as over when the app returned to the foreground right after going to the background."
+  - "Fixed the time played in a session not being reported when the game goes to the background while the app is keeping the CPU busy."
+  - "Channel state, live activity, and local notification ``TeakOperation`` objects no longer hold a thread while they wait for ``identifyUser``, which could stall the operation queue."
+  - "A ``TeakOperation`` for a request Teak decides not to send (for example, one the remote configuration blocks) now finishes with an error result instead of staying unfinished."
+  - "Canceling a ``TeakOperation`` that is waiting for ``identifyUser`` or a reply now finishes it with an error result, and a request canceled before the user is identified is no longer sent."
+  - "Reading ``result`` on a canceled ``TeakOperation`` now returns an error result instead of throwing."
+  - "``startedLiveActivity`` no longer resends a push token that matches the last one sent for that activity. Calling it again with the same token returns the original operation."
+  - "Fixed memory leaks of Teak sessions (including after logout), sent event batches, launch data updated by a deep link, and operations returned by live activity, channel and category state, and local notification scheduling calls."

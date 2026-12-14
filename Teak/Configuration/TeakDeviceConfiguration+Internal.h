@@ -19,7 +19,6 @@
 @property (nonatomic, readwrite) BOOL limitAdTracking;
 @property (nonatomic, readwrite) unsigned long long phyiscalMemoryInBytes;
 @property (nonatomic, readwrite) NSUInteger numberOfCores;
-@property (nonatomic, readwrite) NSDictionary* displayMetrics;
 
 @property (strong, nonatomic) NSUserDefaults* userDefaults;
 @property (nonatomic) NSUInteger rerunGetAdvertisingInformation;

@@ -2,6 +2,7 @@
 #import <objc/message.h>
 
 #import "TeakChannelStatus.h"
+#import "TeakLaunchData.h"
 #import "TeakPushState+Internal.h"
 #import "TeakSession+Internal.h"
 #import "TeakUserProfile.h"
@@ -108,6 +109,17 @@ static void (*const Setter)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
                     on:[self bareSession]
   keepsSnapshotAliveOf:^id {
     return [[TeakUserProfile alloc] init];
+  }];
+}
+
+// launchDataOperation is replaced in the identify-reply callback and on deep links, and the replaced
+// operation frees.
+- (void)testLaunchDataOperationGetterReturnsRetainedSnapshot {
+  [self assertGetter:@selector(launchDataOperation)
+                setter:@selector(setLaunchDataOperation:)
+                    on:[self bareSession]
+  keepsSnapshotAliveOf:^id {
+    return [[TeakLaunchDataOperation alloc] init];
   }];
 }
 

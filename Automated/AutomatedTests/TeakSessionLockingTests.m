@@ -8,27 +8,25 @@
 //   - currentState / previousState are read in the currentSessionMutex lock domain (the class
 //     methods) but written under @synchronized(self), so atomic keeps a cross-domain read from
 //     tearing.
-//   - reportDurationBlock is created and freed (reset) under @synchronized(self), but its
-//     background-queue body reads it lock-free to check for cancellation. atomic keeps that
-//     read from retaining a pointer the setter is releasing out from under it (a use-after-free
-//     seen in production as an EXC_BAD_ACCESS in dispatch_block_testcancel).
+//   - reportDurationBlock is stored under @synchronized(self), but -reportDuration, on the
+//     background queue, reads it under reportDurationMutex only to check for cancellation. atomic keeps that read
+//     from retaining a pointer the store is releasing out from under it (a use-after-free seen in
+//     production as an EXC_BAD_ACCESS in dispatch_block_testcancel).
 //   - countryCode / userProfile / serverSessionId are reassigned in the identify-reply request
 //     callback while read cross-thread by the heartbeat queue and the duration-report background
 //     block. countryCode/serverSessionId have dynamic use-after-free repros in
 //     RaceTripwireTests.m; userProfile has a deterministic snapshot check in
 //     AtomicPropertySnapshotTests.m.
 //   - launchDataOperation is reassigned in the same identify-reply callback while read from
-//     several call sites. See RaceTripwireTests.m for why it has no dynamic repro: its pointee
-//     (a TeakLaunchDataOperation, an NSInvocationOperation subclass) targets itself in its own
-//     initializer, so it self-retains and never deallocates — no dealloc-during-read window for a
-//     crash repro to catch. This static pin is its only regression guard.
+//     several call sites, and the replaced operation frees. It has a deterministic snapshot check
+//     in AtomicPropertySnapshotTests.m.
 //
-// A behavioral race test for currentState/previousState/reportDurationBlock/launchDataOperation
-// isn't feasible — on ARM64 aligned pointer reads don't actually tear, so the race is formal (UB /
-// TSan-detectable) rather than observable (or, for launchDataOperation, there's no free-then-reuse
-// window at all) — and these tests instead pin the declarations to atomic via the Objective-C
-// runtime, failing if any reverts. countryCode/userProfile/serverSessionId get the same static pin
-// here as a cheap permanent guard, on top of those behavioral tests.
+// A behavioral race test for currentState/previousState/reportDurationBlock isn't feasible — on
+// ARM64 aligned pointer reads don't actually tear, so the race is formal (UB / TSan-detectable)
+// rather than observable — and these tests instead pin the declarations to atomic via the
+// Objective-C runtime, failing if any reverts. countryCode/userProfile/serverSessionId/
+// launchDataOperation get the same static pin as a cheap permanent guard, on top of those
+// behavioral tests.
 @interface TeakSessionLockingTests : XCTestCase
 @end
 
@@ -46,7 +44,7 @@
 
 - (void)testReportDurationBlockIsAtomic {
   XCTAssertTrue(isAtomicProperty([TeakSession class], "reportDurationBlock"),
-                 @"TeakSession.reportDurationBlock must stay atomic — its background-queue body reads it outside @synchronized(self) while resetReportDurationBlock cancels and frees it under the lock");
+                 @"TeakSession.reportDurationBlock must stay atomic — it's stored under @synchronized(self) while the background-queue body reads it under reportDurationMutex only");
 }
 
 - (void)testCountryCodeIsAtomic {

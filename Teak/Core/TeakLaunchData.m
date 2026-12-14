@@ -5,6 +5,10 @@
 extern BOOL TeakLink_WillHandleDeepLink(NSURL* deepLink);
 
 @interface TeakLaunchDataOperation ()
+@property (strong, atomic, readwrite) TeakLaunchData* result;
+@property (assign, nonatomic, readonly) BOOL resolvesUniversalLink;
+@property (strong, nonatomic, readonly) NSURL* universalLink;
+@property (strong, nonatomic) TeakLaunchData* precomputedLaunchData;
 @property (strong, nonatomic) NSURL* resolvedLaunchUrl;
 @end
 
@@ -65,15 +69,14 @@ static NSString* const kTeakWGWidgetUserInfoKeyActivityID = @"WGWidgetUserInfoKe
 }
 
 + (TeakLaunchDataOperation*)fromUniversalLink:(NSURL*)url {
-  TeakLaunchDataOperation* launchDataOp = [TeakLaunchDataOperation alloc];
-  return [launchDataOp initWithTarget:launchDataOp selector:@selector(resolveUniversalLink:) object:url];
+  return [[TeakLaunchDataOperation alloc] initWithUniversalLink:url];
 }
 
 + (TeakLaunchData*)launchDataFromUrl:(NSURL*)url withShortlink:(NSURL*)shortLink {
   NSDictionary* query = TeakGetQueryParameterDictionaryFromUrl(url);
   if (query[@"teak_rewardlink_id"]) {
     // If it has a 'teak_rewardlink_id' then it's a reward link
-    return [[TeakRewardlinkLaunchData alloc] initWithUrl:url andShortLink:nil];
+    return [[TeakRewardlinkLaunchData alloc] initWithUrl:url andShortLink:shortLink];
   } else if (query[@"teak_notif_id"]) {
     // If it has a 'teak_notif_id' then it's a notification
     return [[TeakNotificationLaunchData alloc] initWithUrl:url];
@@ -86,9 +89,7 @@ static NSString* const kTeakWGWidgetUserInfoKeyActivityID = @"WGWidgetUserInfoKe
 // Classify a resolved universal link. When the server omits iOSPath, resolvedUrl is
 // nil and we fall back to the original launch link so reward/notification attribution
 // carried on the link itself isn't lost — mirroring teak-android's launchDataFromUriPair,
-// which classifies the original launch link when AndroidPath is absent. Distinct from
-// launchDataFromUrl:withShortlink: above: that one drops the short link (launchUrl=nil)
-// for reward links, whereas here the short link is retained as launchUrl.
+// which classifies the original launch link when AndroidPath is absent.
 + (TeakLaunchData*)launchDataFromResolvedUrl:(NSURL*)resolvedUrl shortLink:(NSURL*)shortLink {
   NSURL* attributionUrl = NewIfNotOld(resolvedUrl, shortLink);
   NSDictionary* query = TeakGetQueryParameterDictionaryFromUrl(attributionUrl);
@@ -136,12 +137,38 @@ static NSString* const kTeakWGWidgetUserInfoKeyActivityID = @"WGWidgetUserInfoKe
   return [[TeakLaunchDataOperation alloc] initWithLaunchData:[[TeakLaunchData alloc] init]];
 }
 
-- (id)initWithLaunchData:(TeakLaunchData*)launchData {
-  return [super initWithTarget:self selector:@selector(returnLaunchData:) object:launchData];
+- (id)initWithUniversalLink:(NSURL*)url {
+  self = [super init];
+  if (self) {
+    _resolvesUniversalLink = YES;
+    _universalLink = url;
+  }
+  return self;
 }
 
-- (TeakLaunchData*)returnLaunchData:(TeakLaunchData*)launchData {
-  return launchData;
+- (id)initWithLaunchData:(TeakLaunchData*)launchData {
+  self = [super init];
+  if (self) {
+    _precomputedLaunchData = launchData;
+  }
+  return self;
+}
+
+// Always finishes with a non-nil result. Anything that raises here would otherwise escape the
+// operation queue and terminate the host app, so it's logged and the launch falls back to
+// unattributed.
+- (void)main {
+  TeakLaunchData* launchData = nil;
+  @try {
+    launchData = self.resolvesUniversalLink ? [self resolveUniversalLink:self.universalLink] : self.precomputedLaunchData;
+  } @catch (NSException* exception) {
+    TeakLog_e(@"launch_data.error", @{
+      @"url" : TeakValueOrNSNull(self.universalLink.absoluteString),
+      @"exception" : TeakValueOrNSNull(exception.description)
+    });
+  }
+  self.precomputedLaunchData = nil;
+  self.result = launchData ? launchData : [[TeakLaunchData alloc] init];
 }
 
 - (TeakLaunchDataOperation*)updateDeepLink:(NSURL*)updatedDeepLink withLaunchLink:(NSURL*)launchLink {
@@ -161,7 +188,17 @@ static NSString* const kTeakWGWidgetUserInfoKeyActivityID = @"WGWidgetUserInfoKe
   return launchDataOperation;
 }
 
-// This will get run as an NSInvocationOperation
+// Log payload for a response with no iOSPath. A body that isn't valid UTF-8 decodes to
+// nil, and a nil value in a dictionary literal throws, so it is logged as NSNull instead.
++ (NSDictionary*)noIosPathLogDataForUrl:(NSURL*)url responseData:(NSData*)data {
+  NSString* response = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  return @{
+    @"url" : url.absoluteString,
+    @"response" : TeakValueOrNSNull(response)
+  };
+}
+
+// Runs from -main, on the operation's queue.
 - (TeakLaunchData*)resolveUniversalLink:(NSURL*)url {
   // Resolve the universal link, wait for the NSURLSession to complete (or timeout)
   // then classify the result.
@@ -191,11 +228,11 @@ static NSString* const kTeakWGWidgetUserInfoKeyActivityID = @"WGWidgetUserInfoKe
                // If we aren't already retrying, and there's any kind of error (for example iOS 12 malarky)
                // wait 1.5 seconds and retry.
                if (error != nil && retryCount < 1) {
-                 __weak typeof(self) weakSelf = self;
+                 // Strong capture: -main is blocked on sema until this retry signals it.
                  double delayInSeconds = 1.5;
                  dispatch_time_t popTime = dispatch_time(DISPATCH_TIME_NOW, delayInSeconds * NSEC_PER_SEC);
                  dispatch_after(popTime, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0ul), ^(void) {
-                   [weakSelf resolveUniversalLink:url retryCount:retryCount + 1 thenSignal:sema];
+                   [self resolveUniversalLink:url retryCount:retryCount + 1 thenSignal:sema];
                  });
 
                  // Bail out here so that we do not set the attribution
@@ -239,10 +276,7 @@ static NSString* const kTeakWGWidgetUserInfoKeyActivityID = @"WGWidgetUserInfoKe
                      // in launchDataFromResolvedUrl:shortLink:. The count gate skips an
                      // empty body, mirroring Android's teakData.length() > 0. (A malformed
                      // body parses to error != nil and is handled in the else below.)
-                     TeakLog_e(@"deep_link.no_ios_path", @{
-                       @"url" : url.absoluteString,
-                       @"response" : [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
-                     });
+                     TeakLog_e(@"deep_link.no_ios_path", [TeakLaunchDataOperation noIosPathLogDataForUrl:url responseData:data]);
                    }
                  } else {
                    TeakLog_e(@"deep_link.json.error", @{

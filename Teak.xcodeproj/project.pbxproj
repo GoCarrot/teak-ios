@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		120EF1D7EE5D14044E75DC0E /* TeakStoreKit2Transaction.h in Headers */ = {isa = PBXBuildFile; fileRef = 61A4FD2579820A2E38835582 /* TeakStoreKit2Transaction.h */; };
+		2CD95CC10975385AD07C2E89 /* TeakStoreKit2Transaction.m in Sources */ = {isa = PBXBuildFile; fileRef = 21CF2BA6121C92A6627EE2DF /* TeakStoreKit2Transaction.m */; };
 		4301A94C233AD13F001DBF60 /* AdditionalDataEvent.h in Headers */ = {isa = PBXBuildFile; fileRef = 4301A94A233AD13F001DBF60 /* AdditionalDataEvent.h */; };
 		4301A94D233AD13F001DBF60 /* AdditionalDataEvent.m in Sources */ = {isa = PBXBuildFile; fileRef = 4301A94B233AD13F001DBF60 /* AdditionalDataEvent.m */; };
 		4306C02620F7DD8500216F18 /* TeakPushState.h in Headers */ = {isa = PBXBuildFile; fileRef = 4306C02420F7DD8500216F18 /* TeakPushState.h */; };
@@ -141,6 +143,12 @@
 		67BDC2252992F599004DC7DB /* TeakOperation.m in Sources */ = {isa = PBXBuildFile; fileRef = 67BDC2232992F599004DC7DB /* TeakOperation.m */; };
 		67FBB69B2937FFCE00854807 /* TeakChannelStatus.h in Headers */ = {isa = PBXBuildFile; fileRef = 67FBB6992937FFCE00854807 /* TeakChannelStatus.h */; };
 		67FBB69C2937FFCE00854807 /* TeakChannelStatus.m in Sources */ = {isa = PBXBuildFile; fileRef = 67FBB69A2937FFCE00854807 /* TeakChannelStatus.m */; };
+		8587D57E49614CE158F63D62 /* TeakStoreKit2Transaction.h in Headers */ = {isa = PBXBuildFile; fileRef = 61A4FD2579820A2E38835582 /* TeakStoreKit2Transaction.h */; };
+		CA1516B00000000000000001 /* TeakLiveActivityTokenCache.h in Headers */ = {isa = PBXBuildFile; fileRef = CA1516A00000000000000001 /* TeakLiveActivityTokenCache.h */; };
+		CA1516B00000000000000002 /* TeakLiveActivityTokenCache.m in Sources */ = {isa = PBXBuildFile; fileRef = CA1516A00000000000000002 /* TeakLiveActivityTokenCache.m */; };
+		CA1516B00000000000000003 /* TeakLiveActivityTokenCache.h in Headers */ = {isa = PBXBuildFile; fileRef = CA1516A00000000000000001 /* TeakLiveActivityTokenCache.h */; };
+		CA1516B00000000000000004 /* TeakLiveActivityTokenCache.m in Sources */ = {isa = PBXBuildFile; fileRef = CA1516A00000000000000002 /* TeakLiveActivityTokenCache.m */; };
+		E934514B682FBF4292DE5F00 /* TeakStoreKit2Transaction.m in Sources */ = {isa = PBXBuildFile; fileRef = 21CF2BA6121C92A6627EE2DF /* TeakStoreKit2Transaction.m */; };
 		FA34DA4B2D75FD9400D1C1C5 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = FA34DA4A2D75FD9400D1C1C5 /* PrivacyInfo.xcprivacy */; };
 		FA34DA5A2D76014900D1C1C5 /* TeakNotificationServiceCore.m in Sources */ = {isa = PBXBuildFile; fileRef = 43E601BB1FFEF879003A09C5 /* TeakNotificationServiceCore.m */; };
 		FA34DA5B2D76014900D1C1C5 /* TeakNotificationViewControllerCore.m in Sources */ = {isa = PBXBuildFile; fileRef = 43E601BD1FFEF879003A09C5 /* TeakNotificationViewControllerCore.m */; };
@@ -320,6 +328,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		21CF2BA6121C92A6627EE2DF /* TeakStoreKit2Transaction.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = TeakStoreKit2Transaction.m; sourceTree = "<group>"; };
 		4301A94A233AD13F001DBF60 /* AdditionalDataEvent.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = AdditionalDataEvent.h; sourceTree = "<group>"; };
 		4301A94B233AD13F001DBF60 /* AdditionalDataEvent.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AdditionalDataEvent.m; sourceTree = "<group>"; };
 		4306C02420F7DD8500216F18 /* TeakPushState.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TeakPushState.h; sourceTree = "<group>"; };
@@ -454,11 +463,14 @@
 		43EB2D1627FF87330048A1A6 /* UserDataEvent.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = UserDataEvent.m; sourceTree = "<group>"; };
 		43F7CFF61EF0957E00361256 /* TeakLog.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = TeakLog.h; sourceTree = "<group>"; };
 		43F7CFF71EF0957E00361256 /* TeakLog.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = TeakLog.m; sourceTree = "<group>"; };
+		61A4FD2579820A2E38835582 /* TeakStoreKit2Transaction.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = TeakStoreKit2Transaction.h; sourceTree = "<group>"; };
 		671169312A30FD8800B168B0 /* TeakHealthCheck.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TeakHealthCheck.m; sourceTree = "<group>"; };
 		67BDC2222992F599004DC7DB /* TeakOperation.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TeakOperation.h; sourceTree = "<group>"; };
 		67BDC2232992F599004DC7DB /* TeakOperation.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TeakOperation.m; sourceTree = "<group>"; };
 		67FBB6992937FFCE00854807 /* TeakChannelStatus.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TeakChannelStatus.h; sourceTree = "<group>"; };
 		67FBB69A2937FFCE00854807 /* TeakChannelStatus.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TeakChannelStatus.m; sourceTree = "<group>"; };
+		CA1516A00000000000000001 /* TeakLiveActivityTokenCache.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TeakLiveActivityTokenCache.h; sourceTree = "<group>"; };
+		CA1516A00000000000000002 /* TeakLiveActivityTokenCache.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = TeakLiveActivityTokenCache.m; sourceTree = "<group>"; };
 		FA34DA4A2D75FD9400D1C1C5 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FA34DA522D7600CC00D1C1C5 /* TeakExtension.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = TeakExtension.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		FA34DA622D76017700D1C1C5 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
@@ -609,6 +621,8 @@
 				4306C02420F7DD8500216F18 /* TeakPushState.h */,
 				C97800000000000000000009 /* TeakPushState+Internal.h */,
 				4306C02520F7DD8500216F18 /* TeakPushState.m */,
+				CA1516A00000000000000001 /* TeakLiveActivityTokenCache.h */,
+				CA1516A00000000000000002 /* TeakLiveActivityTokenCache.m */,
 				4347A31C22405506001A3A8A /* TeakMPInt.h */,
 				4347A31D22405506001A3A8A /* TeakMPInt.m */,
 				43A8ACF7244A41F3003B1C3C /* TeakIntegrationChecker.h */,
@@ -688,6 +702,8 @@
 				4348617E1FA3B97B00E0DA12 /* SKPaymentObserver.h */,
 				C97800000000000000000015 /* SKPaymentObserver+Internal.h */,
 				4348617F1FA3B97B00E0DA12 /* SKPaymentObserver.m */,
+				21CF2BA6121C92A6627EE2DF /* TeakStoreKit2Transaction.m */,
+				61A4FD2579820A2E38835582 /* TeakStoreKit2Transaction.h */,
 			);
 			path = Store;
 			sourceTree = "<group>";
@@ -807,6 +823,7 @@
 				67FBB69B2937FFCE00854807 /* TeakChannelStatus.h in Headers */,
 				4306C02620F7DD8500216F18 /* TeakPushState.h in Headers */,
 				C9780000000000000000000A /* TeakPushState+Internal.h in Headers */,
+				CA1516B00000000000000001 /* TeakLiveActivityTokenCache.h in Headers */,
 				439815C21FA2909F005303F1 /* UserIdEvent.h in Headers */,
 				C97800000000000000000010 /* UserIdEvent+Internal.h in Headers */,
 				434862481FA7CB0800E0DA12 /* FacebookAccessTokenEvent.h in Headers */,
@@ -846,6 +863,7 @@
 				C9780000000000000000000D /* TeakDeviceConfiguration+Internal.h in Headers */,
 				4347A2CA22402D57001A3A8A /* tommath_superclass.h in Headers */,
 				FAFEC6F92A607508005E6AD2 /* TeakChannelCategory.h in Headers */,
+				120EF1D7EE5D14044E75DC0E /* TeakStoreKit2Transaction.h in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -915,9 +933,11 @@
 				FAA143452D70E21D009C3996 /* TeakRequest+Internal.h in Headers */,
 				FAA143462D70E21D009C3996 /* TeakPushState.h in Headers */,
 				C9780000000000000000000B /* TeakPushState+Internal.h in Headers */,
+				CA1516B00000000000000003 /* TeakLiveActivityTokenCache.h in Headers */,
 				FAA143472D70E21D009C3996 /* TeakMPInt.h in Headers */,
 				FAA143482D70E21D009C3996 /* TeakIntegrationChecker.h in Headers */,
 				FAA143492D70E21D009C3996 /* TeakWaitForDeepLink.h in Headers */,
+				8587D57E49614CE158F63D62 /* TeakStoreKit2Transaction.h in Headers */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -975,8 +995,6 @@
 			dependencies = (
 			);
 			name = ExtensionFramework;
-			packageProductDependencies = (
-			);
 			productName = ExtensionFramework;
 			productReference = FA34DA522D7600CC00D1C1C5 /* TeakExtension.framework */;
 			productType = "com.apple.product-type.framework";
@@ -996,8 +1014,6 @@
 			dependencies = (
 			);
 			name = Framework;
-			packageProductDependencies = (
-			);
 			productName = Framework;
 			productReference = FAA142B72D70E057009C3996 /* Teak.framework */;
 			productType = "com.apple.product-type.framework";
@@ -1209,6 +1225,7 @@
 				4347A2DF2240310F001A3A8A /* bn_mp_add.c in Sources */,
 				43A00447242403F60034DB68 /* LogoutEvent.m in Sources */,
 				4306C02720F7DD8500216F18 /* TeakPushState.m in Sources */,
+				CA1516B00000000000000002 /* TeakLiveActivityTokenCache.m in Sources */,
 				4347A2FC22403203001A3A8A /* bn_mp_exch.c in Sources */,
 				438372741D34285A00B01F44 /* TeakDeviceConfiguration.m in Sources */,
 				4347A2D222402E18001A3A8A /* bn_mp_copy.c in Sources */,
@@ -1228,6 +1245,7 @@
 				4347A2CF22402DFB001A3A8A /* bn_fast_s_mp_sqr.c in Sources */,
 				437C7934204A00F3006BD4B9 /* RemoteConfigurationEvent.m in Sources */,
 				439815BF1FA27799005303F1 /* PushRegistrationEvent.m in Sources */,
+				2CD95CC10975385AD07C2E89 /* TeakStoreKit2Transaction.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1323,12 +1341,14 @@
 				FAA1430B2D70E0F5009C3996 /* TeakLog.m in Sources */,
 				FAA1430C2D70E0F5009C3996 /* TeakNotificationCategories.m in Sources */,
 				FAA1430D2D70E0F5009C3996 /* TeakPushState.m in Sources */,
+				CA1516B00000000000000004 /* TeakLiveActivityTokenCache.m in Sources */,
 				FAA1430E2D70E0F5009C3996 /* TeakMPInt.m in Sources */,
 				FAA1430F2D70E0F5009C3996 /* TeakIntegrationChecker.m in Sources */,
 				FAA143102D70E0F5009C3996 /* TeakWaitForDeepLink.m in Sources */,
 				FAA143112D70E0F5009C3996 /* TeakUserConfiguration.m in Sources */,
 				FAA143122D70E0F5009C3996 /* TeakOperation.m in Sources */,
 				FAA143132D70E0F5009C3996 /* TeakHealthCheck.m in Sources */,
+				E934514B682FBF4292DE5F00 /* TeakStoreKit2Transaction.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
