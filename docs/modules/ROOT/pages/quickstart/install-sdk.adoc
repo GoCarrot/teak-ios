@@ -32,9 +32,6 @@ image::quickstart/url-scheme.png[]
 
 == Add the Teak SDK to a SwiftUI Application
 
-The Teak SDK can be added as a Swift Package or through https://cocoapods.org/[CocoaPods]. We recommend using the Swift Package Manager if you are not already using CocoaPods.
+The Teak SDK is added with the Swift Package Manager.
 
-Continue with
-
-- xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Swift Package Manager]
-- xref:ios::page$quickstart/install-sdk-cocoapods.adoc[CocoaPods]
+Continue with xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Swift Package Manager]
