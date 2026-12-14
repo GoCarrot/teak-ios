@@ -1,6 +1,6 @@
 name: ios
 title: iOS SDK
-version: 4.2.0
+version: 4.3.18
 start_page: integration.adoc
 nav:
 - modules/ROOT/nav.adoc
