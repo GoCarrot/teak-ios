@@ -1,10 +1,10 @@
 = CocoaPods
-:page-pagination:
 
-CocoaPods isn't supported. The last Teak pod is 4.3.17 (2026-07-22). Teak 4.3.18 and later ship only through the Swift Package Manager.
+CocoaPods isn't supported. The last Teak pod is 4.3.17 (2026-07-22). Teak 4.3.18 and later aren't on CocoaPods. Install them with the Swift Package Manager.
 
-To move from CocoaPods:
+To move from CocoaPods to the Swift Package Manager:
 
-. Add the Teak package and link *Teak Extension* to your TeakNotificationService and TeakNotificationContent targets, following xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Adding the SDK and Rich Push Extensions]. Keep both extension targets; you already have them.
 . Remove `pod 'Teak'` and `pod 'Teak/Extension'` from your Podfile, then run `pod install`.
-. Make sure the files in both extension targets `import TeakExtension`.
+. Add the Swift package. Follow steps 2 and 3 of xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Adding the SDK and Rich Push Extensions] to add the package and the *Teak* and *Teak Extension* libraries to your app target.
+. Link *Teak Extension* to your notification service extension target and your notification content extension target. Select each target, then *Build Phases* → *Link Binary With Libraries* → *+*.
+. In the files of both extension targets, make sure you `import TeakExtension`.

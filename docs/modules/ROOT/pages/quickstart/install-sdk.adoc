@@ -32,6 +32,6 @@ image::quickstart/url-scheme.png[]
 
 == Add the Teak SDK to a SwiftUI Application
 
-The Teak SDK is added with the Swift Package Manager.
+Teak installs with the Swift Package Manager. Continue with xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Adding the SDK and Rich Push Extensions].
 
-Continue with xref:ios::page$quickstart/install-sdk-swiftpm.adoc[Swift Package Manager]
+Moving from CocoaPods? See xref:ios::page$quickstart/install-sdk-cocoapods.adoc[CocoaPods].
