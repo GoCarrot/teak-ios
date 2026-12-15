@@ -147,28 +147,6 @@ jobs:
       - update_framework:
           push: false
 
-  # Dry run of publish_pod: lints the podspec against the framework repo contents that
-  # deploy_versioned would push, without pushing anything or publishing.
-  pod_lint:
-    macos:
-      xcode: "16.4.0"
-    resource_class: m4pro.medium
-    shell: /bin/bash --login -eo pipefail
-    steps:
-      - checkout
-      - ruby_setup
-      - run: git fetch --tags
-      - attach_workspace:
-          at: workspace/
-      - update_framework:
-          push: false
-      - run:
-          name: Lint podspec
-          command: |
-            gem install cocoapods
-            cd teak-ios-framework
-            pod lib lint Teak.podspec --allow-warnings
-
   docs:
     docker:
       - image: cimg/node:lts
@@ -180,24 +158,6 @@ jobs:
       - run:
           name: Build API docs
           command: yarn && yarn docs
-
-  publish_pod:
-    macos:
-      xcode: "16.4.0"
-    resource_class: m4pro.medium
-    shell: /bin/bash --login -eo pipefail
-    steps:
-      - checkout
-      - ruby_setup
-      - run: git fetch --tags
-      - run:
-          name: Publish to CocoaPods trunk
-          command: |
-            gem install cocoapods
-            VERSION=$(git describe --tags --always --match '[0-9]*')
-            git clone --branch "${VERSION}" --depth 1 git@github.com:GoCarrot/teak-ios-framework.git teak-ios-framework
-            cd teak-ios-framework
-            pod trunk push Teak.podspec --allow-warnings
 
 workflows:
   version: 2
@@ -268,12 +228,6 @@ workflows:
       - deploy_dev:
           context:
             - AWS-OIDC-Role
-          requires:
-            - build
-          filters:
-            tags:
-              ignore: /.*/
-      - pod_lint:
           requires:
             - build
           filters:
@@ -361,16 +315,6 @@ workflows:
             - AWS-OIDC-Role
           requires:
             - hold
-          filters:
-            branches:
-              ignore: /.*/
-            tags:
-              only: /.*/
-      - publish_pod:
-          context:
-            - CocoaPods
-          requires:
-            - deploy_latest
           filters:
             branches:
               ignore: /.*/

@@ -117,7 +117,7 @@ Platform minimum: iOS 11.0. Required frameworks include AdSupport, StoreKit, Use
 CircleCI 2.1 with dynamic config: `.circleci/config.yml` is a small setup config that runs the path-filtering orb and continues with `.circleci/continue_config.yml`, which holds the jobs and workflows:
 - **un-tagged-build**: test → build → auto-tag, on every non-tag commit to `develop` and on branches that change anything besides `docs/`, `.claude/` and root-level `.md` files. `test_race` runs only on `develop`.
 - **un-tagged-docs-only**: `changelog_check` and the docs build, on branches that changed only those paths. No macOS job.
-- **tagged-build**: test → build → deploy to S3 (versioned) + update teak-ios-framework repo, then hold for latest S3 deploy + CocoaPods trunk publish
+- **tagged-build**: test → build → deploy to S3 (versioned) + update teak-ios-framework repo, then hold for latest S3 deploy
 - **nightly**: test, build and docs, fired by a scheduled pipeline on `develop` at 00:00 UTC Mon–Fri. The schedule lives in CircleCI, not in config; it was created with `ci-o-mat schedule create` when the setup config merged.
 
 Artifacts deployed to `s3://teak-build-artifacts/ios/` with SHA512 checksums.
@@ -140,7 +140,6 @@ git push
 # deploy_versioned: uploads to S3 + updates teak-ios-framework repo (commit, tag, push)
 # hold: manual approval gate
 # deploy_latest: uploads "latest" to S3
-# publish_pod: pod trunk push to CocoaPods registry
 ```
 
 **Changelog entries:** a user-facing change adds a fragment named for its issue, e.g. `docs/modules/changelog/unreleased/c-834.yaml`, using the `versions/*.yaml` categories (`new`, `bug`, `enhancement`, `breaking`, `deprecation`, `upgrade_note`, `known_issue`). One file per change, so parallel PRs don't conflict. `yarn changelog check` validates them (CI runs it before tagging).
