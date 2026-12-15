@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Teak iOS SDK — an Objective-C framework providing push notifications, deep linking, rewards, and analytics for free-to-play mobile games. Published as a CocoaPod (`Teak`) and as pre-built xcframeworks.
+Teak iOS SDK — an Objective-C framework providing push notifications, deep linking, rewards, and analytics for free-to-play mobile games. Published as a Swift package and as pre-built xcframeworks.
 
 ## Build & Test Commands
 
@@ -109,7 +109,7 @@ npm run build   # runs: doxygen && doxygen2adoc
 
 ### CocoaPods Structure
 
-Two subspecs in `Teak.podspec`:
+`Teak.podspec` is no longer published to CocoaPods Trunk. Two subspecs in it:
 - `Core` (default) — Full SDK from `Teak/**/*.{h,m,c}`
 - `Extensions` — Subset for notification extensions only
 
