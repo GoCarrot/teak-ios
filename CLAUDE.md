@@ -107,11 +107,7 @@ npm run build   # runs: doxygen && doxygen2adoc
 - **State machine**: `TeakState` manages SDK lifecycle transitions
 - **Async operations**: `TeakOperation` and `TeakWaitForDeepLink` for deferred execution
 
-### CocoaPods Structure
-
-`Teak.podspec` is no longer published to CocoaPods Trunk. Two subspecs in it:
-- `Core` (default) — Full SDK from `Teak/**/*.{h,m,c}`
-- `Extensions` — Subset for notification extensions only
+### Platform
 
 Platform minimum: iOS 11.0. Required frameworks include AdSupport, StoreKit, UserNotifications, AVFoundation, ImageIO.
 
