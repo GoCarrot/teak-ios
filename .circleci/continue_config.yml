@@ -179,24 +179,6 @@ jobs:
             # import_notification_categories (consumed by teak-unity)
             aws s3 cp workspace/TeakFramework/Info.plist s3://teak-build-artifacts/ios/Info.plist --acl public-read
 
-  publish_pod:
-    macos:
-      xcode: "16.4.0"
-    resource_class: m4pro.medium
-    shell: /bin/bash --login -eo pipefail
-    steps:
-      - checkout
-      - ruby_setup
-      - run: git fetch --tags
-      - run:
-          name: Publish to CocoaPods trunk
-          command: |
-            gem install cocoapods
-            VERSION=$(git describe --tags --always)
-            git clone --branch "${VERSION}" --depth 1 git@github.com:GoCarrot/teak-ios-framework.git teak-ios-framework
-            cd teak-ios-framework
-            pod trunk push Teak.podspec --allow-warnings
-
 workflows:
   version: 2
 
@@ -316,16 +298,6 @@ workflows:
             - AWS-OIDC-Role
           requires:
             - hold
-          filters:
-            branches:
-              ignore: /.*/
-            tags:
-              only: /.*/
-      - publish_pod:
-          context:
-            - CocoaPods
-          requires:
-            - deploy_latest
           filters:
             branches:
               ignore: /.*/
